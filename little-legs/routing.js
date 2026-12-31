@@ -1,4 +1,5 @@
 import {point,metres,stopName,stopId,mode,line,isBus,isRail,checkAccess,geometry,platform} from './access.js'
+import {withPredictions} from './boards.js'
 
 export const defaults={buggy:true,walking:false,escalators:true,maxSteps:5,maxUp:99,maxDown:99,strict:false,pace:3.6,kidPace:2.4,spare:2,detour:8,maxWalk:0,maxTransfer:0,noLifts:[],extra:{},modes:[]}
 export const speed=p=>p.walking?Math.min(p.kidPace,p.buggy?p.pace:5):p.buggy?p.pace:4.8
@@ -61,7 +62,7 @@ function movement(net,legs,prev,next,source,q){
  const transit=isRail(prev)||isRail(next)
  const prior=prev?.interChangePosition==='AFTER'?+prev.interChangeDuration||0:0
  const upcoming=next?.interChangePosition==='BEFORE'?+next.interChangeDuration||0:0
- const internal=legs.filter(l=>!l.instruction?.steps?.length && (l.interChangeDuration || (transit && (!l.distance||l.distance<180) && l.departurePoint?.icsCode && l.departurePoint.icsCode===l.arrivalPoint?.icsCode)))
+ const internal=legs.filter(l=>(l.stationAccess||!l.instruction?.steps?.length) && (l.stationAccess||l.interChangeDuration || (transit && (!l.distance||l.distance<180) && l.departurePoint?.icsCode && l.departurePoint.icsCode===l.arrivalPoint?.icsCode)))
  const outdoor=legs.filter(l=>!internal.includes(l))
  let metresOut=0,minsOut=0,bad=false,embedded=0,embeddedMin=0
  for(const w of outdoor){
@@ -90,19 +91,29 @@ function movement(net,legs,prev,next,source,q){
  const pathMin=sum(internal,l=>Math.max(+l.interChangeDuration||0,l.duration||0))
  const overhead=Math.max(prior,upcoming)
  const pathDist=Math.max(x.distance,sum(internal,l=>l.distance||0),embedded)
- let inside=Math.max(pathMin,embeddedMin,Math.ceil(pathDist/rate))
- if(!outdoor.length&&!implicit)inside=Math.max(inside,overhead)
- if(x.stationBase){
-   inside=Math.max(x.stationBase+(p.walking?1:0),Math.ceil(pathDist/rate))
-   x.info.push('Station time is an estimate for normal access. Allow longer if there’s a queue.')
- }else if(x.cross)inside=Math.max(1,inside)
- else if(!x.same && (inside || transit)){
-   if(!inside&&!outdoor.length)inside=change?4:3
-   // Adjust only the approximate walking portion, keeping TfL's allowance as a floor.
-   if(p.walking && inside>2)inside=Math.max(pathMin+Math.ceil(Math.max(0,pathMin-2)*Math.max(0,3/speed(p)-1)),inside,Math.ceil(pathDist/rate)+x.lifts)
-   if(x.lifts)inside+=1
+ const known=transit&&!x.restricted&&(x.stationBase||x.cross||x.features.length||x.lifts||x.distance||x.level)
+ let inside=0
+ if(known){
+   // Physical access replaces the planner's station padding. Distances
+   // through an escalator bank can include the escalator itself.
+   const across=change&&!outdoor.length&&!x.cross?metres(point(prev.arrivalPoint),point(next.departurePoint)):0
+   const walk=Math.ceil(Math.max(pathDist,across)/rate)
+   if(x.cross)inside=1
+   else if(x.stationBase)inside=Math.max(x.stationBase+(p.walking?1:0),walk)
+   else{
+     const corridors=x.distance||across?walk:Math.max(1,walk)
+     const vertical=x.escalators+2*x.lifts
+     inside=Math.max(walk,corridors+vertical,change?2:1)
+   }
+   if(x.stationBase||x.lifts)x.info.push('Station time is an estimate for normal access. Allow longer if there’s a queue.')
+ }else if(!x.same){
+   // Retain a provider allowance for unknown access or disruptions only.
+   inside=Math.max(pathMin,embeddedMin,Math.ceil(pathDist/rate),outdoor.length?0:overhead)
+   if(!inside&&transit&&!outdoor.length)inside=change?4:3
+   if(p.walking&&inside>2)inside=Math.max(inside,pathMin+Math.ceil(Math.max(0,pathMin-2)*Math.max(0,3/speed(p)-1)))
+   if(transit&&inside)x.info.push('Station layout incomplete or disrupted. Using a fallback time.')
  }
- const moving=Math.max(minsOut+inside,x.stationBase?0:overhead,x.same?1:0)
+ const moving=Math.max(minsOut+inside,known||x.same?0:overhead,x.same?1:0)
  const custom=change?p.extra?.[x.key]||0:0
  const minutes=moving+x.stairTime+custom
  if(change&&p.maxTransfer>0&&minutes>p.maxTransfer)x.excluded.push('Change over '+p.maxTransfer+' min at '+x.stationLabel)
@@ -115,31 +126,34 @@ function movement(net,legs,prev,next,source,q){
 }
 function timed(l,net){
  return {leg:l,dep:minute(l.departureTime),arr:minute(l.arrivalTime),key:rideKey(l),
+   source:l.scheduledDepartureTime&&minute(l.departureTime)!==minute(l.scheduledDepartureTime)?'updated':'scheduled',
    from:platform(net,l,'departure'),to:platform(net,l,'arrival')}
 }
-function matchRide(pool,pattern,limit,reverse){
+function matchRide(pool,pattern,limit,reverse,readyMs=limit*60000){
  const arr=pool.get(rideKey(pattern))||[]
  if(reverse)return arr.filter(x=>x.arr<=limit).sort((a,b)=>b.dep-a.dep)[0]
- return arr.find(x=>x.dep>=limit)
+ return arr.find(x=>(x.depMs??x.dep*60000)>=readyMs)
 }
 function result(net,src,q,pool){
  const {rides,walks}=split(src.journey.legs)
  const paths=walks.map((w,i)=>movement(net,w,rides[i-1],rides[i],src,q))
  const seq=[],n=rides.length
  const warnings=paths.flatMap(w=>w.warnings),excluded=paths.flatMap(w=>w.excluded)
- let cursor=q.at
+ const immediate=q.when==='now'&&!q.arrive
+ let cursor=q.at, cursorMs=immediate?q.boardAt??q.at*60000:q.at*60000
  // Only join departures actually returned for the same boarding point, alighting point,
  // service and direction. There is no extrapolation across a last train.
  for(let k=0;k<n;k++){
    const i=q.arrive?n-1-k:k,path=paths[q.arrive?i+1:i]
    const needed=path.minutes+path.minSpare
    const limit=cursor+(q.arrive?-needed:needed)
-   const ride=matchRide(pool,rides[i],limit,q.arrive)
+   const ride=matchRide(pool,rides[i],limit,q.arrive,cursorMs+needed*60000)
    if(!ride)return {pending:true,src,limit,at:i,excluded}
    seq[i]=ride
    cursor=q.arrive?ride.dep:ride.arr
+   cursorMs=ride.arrMs??ride.arr*60000
  }
- const start=n?seq[0].dep-paths[0].minutes:q.at-(q.arrive?paths[0].minutes:0)
+ const start=immediate?q.at:n?seq[0].dep-paths[0].minutes:q.at-(q.arrive?paths[0].minutes:0)
  const end=n?seq.at(-1).arr+paths[n].minutes:start+paths[0].minutes
  if((!q.arrive&&start<q.at)||(q.arrive&&end>q.at)||end<=start)return null
  const info=[]
@@ -166,9 +180,9 @@ function result(net,src,q,pool){
  // This is informational only, never a substitute for the planned connection.
  let tight=null
  if(!q.arrive&&n===2&&mode(rides[1])==='tube'&&paths[1].minSpare){
-   const alt=matchRide(pool,rides[1],paths[1].finish,false)
+   const alt=matchRide(pool,rides[1],paths[1].finish,false,(seq[0].arrMs??seq[0].arr*60000)+paths[1].minutes*60000)
    if(alt&&alt.dep<seq[1].dep&&alt.arr<seq[1].arr&&!alt.leg.isDisrupted&&!alt.leg.disruptions?.length&&!alt.leg.plannedWorks?.length)
-     tight={minutes:alt.arr+paths[2].minutes-start,dep:alt.dep,spare:alt.dep-paths[1].finish}
+     tight={minutes:alt.arr+paths[2].minutes-start,dep:alt.dep,spare:alt.dep-paths[1].finish,source:alt.source}
  }
  const totalWalk=sum(paths,w=>w.minutes)
  const longest=Math.max(...paths.map(w=>w.minutes))
@@ -177,7 +191,12 @@ function result(net,src,q,pool){
  const effort=sum(paths,w=>w.minutes*.45+(w.change?(w.cross||w.same?0.5:3):0)+
    (w.unknown||w.above?(q.prefs.buggy?7:4):0)+(w.unverified?3:0)+(w.waterloo&&q.prefs.buggy?5:0)+(w.bad?8:0)+
    (q.prefs.buggy?w.escalators*.8:0)+w.count*.08+(w.change&&w.spare<3?1:0))+longest*.3
- const signature=rides.map(l=>[line(l),stopId(l.departurePoint),stopId(l.arrivalPoint)].join(':')).join('/')||'walk'
+ // Different southbound platforms at Camden are alternatives for one
+ // boarding, not separate itinerary cards. Keep distinct interchange paths.
+ const signature=rides.map((l,i)=>{
+   const dep=stopId(l.departurePoint)
+   return [line(l),!i&&/^9400ZZLUCTN[34]$/.test(dep)?'940GZZLUCTN':dep,stopId(l.arrivalPoint)].join(':')
+ }).join('/')||'walk'
  return {start,end,elapsed,seq,paths,changes,totalWalk,metresWalk,longest,effort,signature,tight,
   warnings:unique(warnings),excluded:unique(excluded),info:unique(info),source:src.safe?'TfL stairs avoided':'TfL standard',safe:src.safe}
 }
@@ -191,11 +210,40 @@ export function rank(net,sources,q){
    const arr=pool.get(r.key)
    if(!arr.some(x=>x.dep===r.dep&&x.arr===r.arr))arr.push(r)
  }
- for(const a of pool.values())a.sort((a,b)=>a.dep-b.dep || a.arr-b.arr)
+ for(const [key,a] of pool){
+   a.sort((a,b)=>a.dep-b.dep || a.arr-b.arr)
+   if(q.when==='now'&&q.boards&&!q.arrive)pool.set(key,withPredictions(net,a,q.boards,q.boardAt??q.at*60000))
+ }
  const all=sources.map(s=>result(net,s,q,pool)).filter(Boolean)
  const pending=all.filter(j=>j.pending&&!j.excluded.length)
  const excluded=unique(all.flatMap(j=>j.excluded))
- const good=all.filter(j=>!j.pending&&!j.excluded.length).sort((a,b)=>a.elapsed-b.elapsed)
+ const feasible=all.filter(j=>!j.pending&&!j.excluded.length)
+ // A suggested reversal can ride straight back through the initial
+ // station. Drop the loop if a suitable faster boarding there exists.
+ const eligible=feasible.filter(j=>{
+   const origin=j.seq[0]?.leg.departurePoint.naptanId
+   if(!origin||mode(j.seq[0].leg)!=='tube')return true
+   const doublesBack=j.seq.slice(1).some(r=>r.leg.path?.stopPoints?.some(s=>s.id===origin))
+   return !doublesBack||!feasible.some(k=>k.seq[0]?.leg.departurePoint.naptanId===origin&&
+      k.seq.length<j.seq.length&&k.elapsed<=j.elapsed&&k.effort<=j.effort)
+ })
+ // A boarding available live on the other southbound platform should
+ // replace the timetable for that same section within prediction range.
+ const good=eligible.filter(j=>{
+   const r=j.seq[0]
+   if(!r||r.source==='live'||!/^9400ZZLUCTN[34]$/.test(stopId(r.leg.departurePoint)))return true
+   return !eligible.some(k=>k.signature===j.signature&&k.seq[0]?.source==='live'&&k.seq[0].dep>=r.dep)
+ }).sort((a,b)=>a.elapsed-b.elapsed)
+ // Penalise walking back along a line to ride past a nearer boarding
+ // point. Keep an earlier departure or an easier accessible route eligible.
+ for(const j of good){
+   const leg=j.seq[0]?.leg
+   if(mode(leg)!=='tube'||q.arrive)continue
+   const backtrack=good.find(k=>k!==j&&k.elapsed<=j.elapsed&&k.paths[0].metresOut+250<j.paths[0].metresOut&&
+     line(k.seq[0]?.leg)===line(leg)&&stopId(k.seq[0].leg.arrivalPoint)===stopId(leg.arrivalPoint)&&
+     leg.path?.stopPoints?.some(s=>s.id&&s.id===k.seq[0].leg.departurePoint.naptanId))
+   if(backtrack)j.effort+=(j.paths[0].metresOut-backtrack.paths[0].metresOut)/50
+ }
  const cutoff=(good[0]?.elapsed||0)+q.prefs.detour
  good.sort((a,b)=>{
    // Tiny differences in the effort estimate should not cost several minutes.
@@ -215,6 +263,15 @@ export function rank(net,sources,q){
  if(tube&&!list.slice(0,3).some(j=>j.signature===tube.signature)){
    const i=list.findIndex(j=>j.signature===tube.signature)
    if(i>=3)list.splice(2,0,...list.splice(i,1))
+ }
+ // Keep different access points available under Show more, with useful
+ // alternatives (such as a direct bus) visible before near-duplicates.
+ const shape=j=>j.seq.map(r=>line(r.leg)+'@'+stopId(r.leg.arrivalPoint)).join('/')
+ for(let i=1;i<Math.min(3,list.length);i++){
+   const used=new Set(list.slice(0,i).map(shape))
+   if(!used.has(shape(list[i]))||list[i]===quickest||list[i]===tube)continue
+   const next=list.findIndex((j,k)=>k>i&&j.elapsed<=list[i].elapsed+q.prefs.detour&&!used.has(shape(j)))
+   if(next>i)list.splice(i,0,...list.splice(next,1))
  }
  return {list,excluded,pending}
 }

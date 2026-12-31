@@ -35,6 +35,11 @@ function accessTime(x,boarding){
  return x.minutes+' min '+(boarding?'to board':'after last stop')
 }
 const endpoints=j=>[accessTime(j.paths[0],true),accessTime(j.paths.at(-1),false)].map(esc).join('<br>')
+const originLabel=r=>r.source==='live'?'Live':r.source==='updated'?'TfL update':'Scheduled'
+const waitLabel=min=>min?min+' min wait':'No wait'
+function waitList(j){
+ return '<div class="waits">'+j.seq.map((r,k)=>`<div><span class="source ${r.source==='live'?'predicted':''}">${originLabel(r)}</span><span>${clock(r.dep)} · ${esc(service(r.leg))}</span><span>${waitLabel(j.paths[k].spare)}</span></div>`).join('')+'</div>'
+}
 function description(j){
  if(!j.seq.length)return ['Walk all the way',`${dist(j.metresWalk)} at your pace. No changes or waits.`]
  const x=[...j.changes].sort((a,b)=>b.minutes-a.minutes)[0]
@@ -59,7 +64,8 @@ export function card(j,i,q,fast,opened,stale){
   <div class="dur">${j.end-j.start} <small>min</small></div></div>
   <h3>${esc(title)}</h3>${sub?`<p class="sub">${esc(sub)}</p>`:''}
   ${j.seq.length?`<p class="detailtext">${endpoints(j)}</p>`:''}
-  ${j.tight&&!stale?`<p class="sub">With the ${clock(j.tight.dep)} ${esc(service(j.seq[1].leg))} instead, ${j.tight.minutes} min total with ${j.tight.spare?j.tight.spare+' min':'no'} spare at the change.</p>`:''}
+  ${j.seq.length&&!stale&&q.when==='now'?waitList(j):''}
+  ${j.tight&&!stale?`<p class="sub">With the ${clock(j.tight.dep)} ${esc(service(j.seq[1].leg))}${q.when==='now'?' ('+originLabel(j.tight)+')':''} instead, ${j.tight.minutes} min total with ${j.tight.spare?j.tight.spare+' min':'no'} spare at the change.</p>`:''}
   ${j.warnings.map(warn).join('')}</div>
   <button class="bottom" data-action="expand" data-i="${i}" aria-controls="detail-${i}" aria-expanded="${opened}">${icon('walk')}<span>${j.totalWalk} min walking &amp; access${extra}</span>${icon('down')}</button>
   <div class="details" id="detail-${i}" ${opened?'':'hidden'}>${opened?detail(j,i,q,stale):''}</div></article>`
@@ -84,10 +90,12 @@ function detail(j,i,q,stale){
    if(!r)return head
    const l=r.leg
    const platform=r.from?.num?' · Platform '+esc(r.from.num):''
-   const prediction=l.scheduledDepartureTime && l.departureTime!==l.scheduledDepartureTime?'Updated departure':'TfL departure'
+   const prediction=stale?'Saved departure':originLabel(r)+(r.fallback?' · '+esc(r.fallback):'')
+   const towards=r.towards||dir(l)
    return head+`<div class="event" style="--stripe:${color(l)}"><time>${clock(r.dep)}</time><div>
-    <b>${esc(service(l))}${dir(l)?' towards '+esc(dir(l)):''}</b>
-    <p>${stop(l.departurePoint)}${platform}</p><p>${prediction} · Ride ${r.arr-r.dep} min</p>
+    <b>${esc(service(l))}${towards?' towards '+esc(towards):''}</b>
+    <p>${stop(l.departurePoint)}${platform}</p><p>${prediction}</p>
+    <p>${waitLabel(x.spare)} · ${r.source==='live'&&!r.both?'Estimated ride':'Ride'} ${r.arr-r.dep} min</p>
     ${r.from?.doors?paras(['Level boarding point · '+r.from.doors]):''}
     <p>Get off at <strong>${stop(l.arrivalPoint)}</strong>${r.to?.num?' · Platform '+esc(r.to.num):''} at ${clock(r.arr)}.</p>
     ${r.to?.doors?paras(['Level access on arrival · '+r.to.doors]):''}

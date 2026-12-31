@@ -1,6 +1,7 @@
-import {point,initNetwork,line,stopId,stopName} from './access.js'
+import {point,initNetwork,stopName} from './access.js'
 import {clock,stamp,now,minute,defaults,rank} from './routing.js'
 import {stopSearch,search,arrivals,postcode} from './tfl.js'
+import {boardId,onLine,fresh} from './boards.js'
 import {esc,icon,card,links} from './ui.js'
 import {createMap} from './map.js'
 
@@ -21,9 +22,10 @@ let prefs={...structuredClone(defaults),...read('preferences',{})},places=blank(
 let activeField,found=[],index=-1,debounce,suggest,net,via=null
 const map=createMap((key,p)=>{edit();setPlace(key,p)})
 let venues=[]
-const ready=Promise.all(['network','steps','venues'].map(k=>fetch('./'+k+'.json').then(r=>r.json()).catch(()=>null))).then(([s,t,v])=>{
+const ready=Promise.all(['network','steps','venues','services'].map(k=>fetch('./'+k+'.json').then(r=>r.json()).catch(()=>null))).then(([s,t,v,services])=>{
  net=initNetwork(s||{stations:{},date:'unavailable'},t||[])
- net.partial=!s||!t
+ net.services=services||{}
+ net.partial=!s||!t||!services
  venues=(v||[]).map(([name,lat,lon,sub])=>loc(name,lat,lon,sub))
  if(['from','to'].includes(document.activeElement?.id)&&index<0)suggestions(document.activeElement.id)
 })
@@ -52,7 +54,17 @@ const modes={tube:'Tube',bus:'Bus & night bus','elizabeth-line':'Elizabeth line'
 const norm=s=>s.toLowerCase().normalize('NFD').replace(/\bst(?:ation)?\b/g,'st').replace(/[^a-z0-9]/g,'')
 function setPlace(key,p){
  places[key]=p;$(key).value=p?.name||'';closeMatches()
+ showMatch(key,p)
  map.draw(places)
+}
+function showMatch(key,p){
+ const row=$(key+'Row')
+ row.querySelector('.place-match')?.remove()
+ if(!p?.coords||!p.sub||p.id||p.sub==='London landmark')return
+ const text=document.createElement('small')
+ text.className='place-match'
+ text.textContent='✓ '+p.sub
+ row.append(text)
 }
 function swap(){
  const a=places.from||{name:$('from').value},b=places.to||{name:$('to').value}
@@ -115,7 +127,7 @@ $('matches').onclick=e=>{const b=e.target.closest('button');if(b)selectPlace(+b.
 for(const key of ['from','to']){
  const el=$(key)
  el.onfocus=()=>{el.select();suggestions(key)}
- el.oninput=()=>{places[key]=null;suggestions(key)}
+ el.oninput=()=>{places[key]=null;showMatch(key,null);suggestions(key)}
  el.onkeydown=e=>{
    if(e.key==='Escape'){closeMatches();return}
    if(['ArrowDown','ArrowUp'].includes(e.key)&&found.length){
@@ -174,10 +186,10 @@ function changed(){
  if(!$('results').hidden){
    if(data?.sources && Date.now()-data.checked<60000 && q.prefs.modes.join()===prefs.modes.join()){
      // Reuse recent departures when adjusting walking pace or the stair preference.
-     const updated={...q,prefs:structuredClone(prefs),at:q.when==='now'?now():q.at,liveFloor:now()-1}
+     const updated={...q,prefs:structuredClone(prefs),at:q.when==='now'?now():q.at,boardAt:Date.now(),liveFloor:now()-1}
      const revised=rank(net,data.sources,updated)
      if(revised.list.some(j=>j.seq.length)||!revised.pending.length){
-       data={...data,...revised};q=updated;selected=-1;render();top();return
+       data={...data,...revised};q=updated;selected=-1;showResults();return
      }
    }
    plan()
@@ -229,11 +241,12 @@ $('chooseModes').onclick=()=>{
 $('about').onclick=()=>{
  dialog('About Little Legs',`<p>London journeys for small feet and busy hands. We compare TfL alternatives and favour easier changes within your chosen time window.</p>
  <h3>How to read a route</h3><p>The time beside a route runs from leaving your starting point to reaching your destination. The comparison also accounts for waiting before departure, or spare time before an arrival deadline. We aim for your chosen connection margin, with at least four minutes when changing onto rail outside TfL, a coach or a boat if the margin is on.</p>
- <p>Outdoor walks use your chosen pace, including time for crossings. Station times include extra time for stairs. If the station allowance already covers a flight, we add a smaller handling allowance. Otherwise uncounted flights add three minutes each with a buggy and two minutes without one. Lifts, bus space and connections are never guaranteed.</p>
+ <p>Leave now includes the first wait. Each boarding uses the next matching TfL live arrival you can reach, including at changes. The wait at a change includes your spare time. Live arrivals estimate boarding time. Where we can’t track the same vehicle to your stop, we estimate the ride from the journey planner. Scheduled means the board couldn’t confirm a suitable service. TfL update means the journey planner supplied a revised time. Refresh for new predictions.</p>
+ <p>Outdoor walks use your chosen pace. We estimate station time from known corridors, escalators, stairs and lifts. A level cross-platform change gets one minute before your buffer. For incomplete or disrupted routes we fall back to TfL’s allowance where available. Lifts, bus space and connections are never guaranteed.</p>
  <p>For normal southbound entry at Camden Town and westbound Piccadilly exit at Holborn, we estimate station time separately from the street walk. These estimates assume no queue. Approximate step counts use the <a href="https://londondrum.com/transport/train-journey.php?from=camden-town&amp;to=holborn" target="_blank" rel="noopener">London Drum station guide</a> and <a href="https://www.openstreetmap.org/way/431299974" target="_blank" rel="noopener">OpenStreetMap</a>. Follow station signs and allow more time at busy periods.</p>
  <p>Use a lift where available. Take care on escalators and check the gap before boarding. Follow local signs and staff advice. <a href="https://tfl.gov.uk/help-with-travel/accessible-and-step-free-travel/getting-around-with-your-buggy" target="_blank" rel="noopener">TfL buggy advice</a></p>
  <h3>Data &amp; coverage</h3><p>Journey times, predictions where available, disruptions and station access come from <a href="https://tfl.gov.uk/plan-a-journey/" target="_blank" rel="noopener">TfL</a>. Scheduled trips use timetable information. Current lift reports cannot predict future outages. Platform and lift paths use TfL’s ${esc(net?.date||'')} station data. Only some platforms have individual identifiers.</p>
- <p>Central London <a href="./steps.json">outdoor stairs</a> and <a href="./venues.json">place suggestions</a> use extracts from © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> under ODbL, 31 Dec 2026. Place pins may mark the centre of a venue. Mapped steps may be incomplete or beside your path. The <a href="https://stepfreerail.com/stations/CoventGarden.shtml" target="_blank" rel="noopener">Covent Garden lift route</a> includes 19 steps. Counts inside most stations are unknown. This is not a certified step-free planner.</p>
+ <p>Central London <a href="./steps.json">outdoor stairs</a> and London <a href="./venues.json">place suggestions</a>, including schools and nurseries, use extracts from © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> under ODbL, 31 Dec 2026. Place pins may mark the centre of a venue. Mapped steps may be incomplete or beside your path. The <a href="https://stepfreerail.com/stations/CoventGarden.shtml" target="_blank" rel="noopener">Covent Garden lift route</a> includes 19 steps. Counts inside most stations are unknown. This is not a certified step-free planner.</p>
  <p>Coaches, river services and cable car trips may require separate fares or booking. Check operator rules for folding a buggy.</p>
  <h3>Privacy &amp; offline use</h3><p>Search terms and journey points go to TfL. The map requests tiles from OpenStreetMap. Location is requested only when you choose it. Preferences, saved trips and offline directions stay in this browser. Save a route before losing signal and refresh when back online.</p>
  <p><a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Report a map issue</a> · <a href="../">Tuncay Tekle</a></p>
@@ -324,11 +337,21 @@ async function plan(){
  $('cancel').onclick=edit
  top()
  try{
-   const result=await search(net,q,signal,(i,n)=>{
-     if($('loading'))$('loading').textContent=i<n?'Checking routes and step access…':'Checking connections…'
+   const result=await search(net,q,signal,(i,n,stage)=>{
+     if($('loading'))$('loading').textContent=stage==='boards'?'Checking live boards and connections…':i<n?'Checking routes and step access…':'Checking nearby stations…'
    })
    if(signal.aborted)return
    if(result.disambiguation)return disambiguate(result.disambiguation)
+   // Free-text lookups can succeed even when the local index has no entry.
+   // Keep the place TfL actually resolved visible on the result and on edit.
+   for(const key of ['from','to']){
+     const p=q[key],end=key==='from'?result.legs?.[0]?.departurePoint:result.legs?.at(-1)?.arrivalPoint
+     if(!p.coords&&point(end)&&end.commonName){
+       p.coords=point(end)
+       p.sub='TfL match · '+end.commonName
+       showMatch(key,p)
+     }
+   }
    data=result
    status();showResults()
  }catch(e){
@@ -346,7 +369,7 @@ function showResults(){
  render();top()
  if(!offline){
    clearInterval(alive)
-   alive=setInterval(()=>{metadata();if(document.visibilityState==='visible'&&q.when==='now'&&Date.now()-data.checked>150000&&selected<0&&!$('dialog').open)plan()},30000)
+   alive=setInterval(()=>{metadata();if(document.visibilityState==='visible'&&q.when==='now'&&Date.now()-data.checked>60000&&selected<0&&!$('dialog').open)plan()},15000)
  }
 }
 function metadata(){
@@ -354,14 +377,16 @@ function metadata(){
  const notices=[]
  if(offline)notices.push('Offline copy · Times may be out of date. Refresh before travelling.')
  else{
-   if(age>90000||!navigator.onLine)notices.push('Information may be stale. Refresh for current options.')
+   if(age>60000||!navigator.onLine)notices.push('Times may be stale. Refresh for current options.')
    if(data.partial)notices.push('Some TfL searches were unavailable.')
+   if(data.live&&q.boards?.size&&[...q.boards.values()].every(rows=>rows===null))notices.push('Live boards unavailable. Using TfL journey times.')
    if(net.partial)notices.push('Some station and step details are unavailable.')
    if(data.live&&!q.lifts)notices.push('Live lift status unavailable.')
    if(prefs.noLifts.length)notices.push('Avoiding lifts at '+prefs.noLifts.join(', ')+'.')
  }
  const date=stamp(q.at).slice(0,10)
- $('meta').innerHTML=esc((date===stamp(now()).slice(0,10)?'Today':date)+' · '+(offline?'Saved':data.live?'TfL checked':'Timetables checked')+' '+clock(Math.floor(data.checked/60000))+(data.live&&q.lifts&&!offline?' · Lift reports checked':''))+
+ const resolved=[q.from,q.to].filter(p=>p.sub?.startsWith('TfL match')||p===q.to&&p.sub?.includes(' · ')&&!p.id).map(p=>'<div>✓ '+esc(p.sub)+'</div>').join('')
+ $('meta').innerHTML=resolved+esc((date===stamp(now()).slice(0,10)?'Today':date)+' · '+(offline?'Saved':data.live?'Boards checked':'Timetables checked')+' '+clock(Math.floor(data.checked/60000))+(data.nearTime&&q.lifts&&!offline?' · Lift reports checked':''))+
  notices.map(x=>'<div class="warning">'+esc(x)+'</div>').join('')+(prefs.noLifts.length&&!offline?'<button id="clearLifts">Restore lift options</button>':'')
  if($('clearLifts'))$('clearLifts').onclick=()=>{prefs.noLifts=[];plan()}
 }
@@ -384,12 +409,12 @@ function adjustTime(x){
  $('adjust').onsubmit=e=>{e.preventDefault();prefs.extra[x.key]=$('extraTime').valueAsNumber;$('dialog').close();changed()}
 }
 async function board(l){
- const id=l.departurePoint.individualStopId?.startsWith('490')?l.departurePoint.individualStopId:l.departurePoint.naptanId||stopId(l.departurePoint)
+ const id=boardId(l.departurePoint)
  dialog(stopName(l.departurePoint),'<p id="board">Checking current arrivals…</p>')
  try{
-   const rows=(await arrivals(id)).filter(r=>r.lineId===line(l)||r.lineName===l.routeOptions?.[0]?.name).sort((a,b)=>a.timeToStation-b.timeToStation).slice(0,10)
+   const rows=(await arrivals(id)).filter(r=>onLine(r,l)&&fresh(r,Date.now())).sort((a,b)=>Date.parse(a.expectedArrival)-Date.parse(b.expectedArrival)).slice(0,18)
    if(!$('board'))return
-   $('board').innerHTML='<strong>Live arrivals now · Both directions where available</strong><br><br>'+(rows.length?rows.map(r=>esc([r.lineName,r.towards||r.destinationName,r.platformName,Math.max(0,Math.round(r.timeToStation/60))+' min'].filter(Boolean).join(' · '))).join('<br><br>'):'No live predictions available for this service.')
+   $('board').innerHTML='<strong>Live arrivals now · Both directions where available</strong><br><br>'+(rows.length?rows.map(r=>esc([clock(minute(r.expectedArrival)),r.lineName,r.towards||r.destinationName,r.platformName,Math.max(0,Math.round((Date.parse(r.expectedArrival)-Date.now())/60000))+' min'].filter(Boolean).join(' · '))).join('<br><br>'):'No live predictions available for this service.')
  }catch{if($('board'))$('board').textContent='No live predictions available.'}
 }
 $('routes').onclick=e=>{
@@ -433,7 +458,7 @@ $('routes').onclick=e=>{
 }
 document.addEventListener('visibilitychange',()=>{
  if(document.visibilityState==='visible'&&!$('results').hidden&&!offline){
-   if(Date.now()-data.checked>90000&&q.when==='now'&&selected<0&&!$('dialog').open)plan()
+   if(Date.now()-data.checked>60000&&q.when==='now'&&selected<0&&!$('dialog').open)plan()
    else metadata()
  }
 })

@@ -187,7 +187,7 @@ export function checkAccess(net,prev,next,walks,source,notices,prefs){
   const additional=standard||covered&&stairObs.length
   const stairTime=(additional?Math.ceil(count/25):Math.ceil(count*(prefs.buggy?5:3)/60)+(above?1:0))+
     (unknown?Math.max(stairObs.length,1)*(additional?1:prefs.buggy?3:2):0)
-  const restricted=[prev,next,...walks].some(l=>l?.isDisrupted||[...(l?.disruptions||[]),...(l?.plannedWorks||[])].some(n=>
+  const restricted=[prev,next,...walks].some(l=>l?.isDisrupted&&!l.disruptions?.length||[...(l?.disruptions||[]),...(l?.plannedWorks||[])].some(n=>
     /escalator|crowd|congestion|entrance|exit.only|queue|station (?:is )?closed/i.test(n.description||n.summary||'')))
   // Estimated unqueued station time before any extra stair allowance.
   // Never shorten a train-to-train connection or a disrupted access path.
@@ -196,5 +196,5 @@ export function checkAccess(net,prev,next,walks,source,notices,prefs){
   const viaBank=branch&&['6','3'].includes(branch.num)
   const branchLabel=branch?(viaBank?'Northern via Bank':'Northern via Charing Cross'):
     change&&[prev,next].some(l=>line(l)==='northern'&&[l.departurePoint,l.arrivalPoint].some(p=>/^9400ZZLUKSX[45]$/.test(stopId(p))))?'Northern via Bank':''
-  return {cross,euston,platforms,branchLabel,same,letter:same?a.stopLetter:'',waterloo,stationLabel,features,lifts,escalators,above,unknown,unverified,count,distance,stairTime,stationBase,estimated:standard,warnings,excluded,info,key:[stopId(a),stopId(b)].join('>')}
+  return {cross,euston,platforms,branchLabel,same,letter:same?a.stopLetter:'',waterloo,stationLabel,features,lifts,escalators,above,unknown,unverified,count,distance,stairTime,stationBase,level,restricted,estimated:standard,warnings,excluded,info,key:[stopId(a),stopId(b)].join('>')}
 }

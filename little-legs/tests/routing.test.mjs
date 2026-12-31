@@ -3,10 +3,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {initNetwork,findPath,checkAccess,streetSteps,geometry} from '../access.js'
-import {defaults,minute,stamp,rank} from '../routing.js'
+import {defaults,minute,stamp,rank,rideKey} from '../routing.js'
 import {card} from '../ui.js'
+import {interchanges,nearestTube} from '../tfl.js'
+import {fresh,serves,boardId} from '../boards.js'
 const read=name=>JSON.parse(readFileSync(new URL('../'+name+'.json',import.meta.url)))
 const net=initNetwork(read('network'),read('steps'))
+net.services=read('services')
 const pt=(individualStopId,commonName='Euston')=>({individualStopId,commonName,naptanId:individualStopId.slice(0,-1).replace('9400','940G')})
 const ride=(id,a,b,mode='tube')=>({mode:{id:mode},routeOptions:[{name:id,lineIdentifier:{id}}],departurePoint:pt(a),arrivalPoint:pt(b)})
 const eu=n=>'9400ZZLUEUS'+n
@@ -80,10 +83,11 @@ const first=at({...south,interChangePosition:'AFTER',interChangeDuration:'3'},10
 const timed=b=>journey([first,at(vic,b,b+5)])
 const query={prefs:defaults,at:minute(iso(0)),lifts:[]}
 test('Next feasible departure replaces an impossible connection, no invented next service',()=>{
- assert.equal(rank(net,[timed(23)],query).list.length,0)
- const result=rank(net,[timed(23),timed(26)],query).list[0]
+ assert.equal(rank(net,[timed(22)],query).list.length,0)
+ const result=rank(net,[timed(22),timed(26)],query).list[0]
  assert.equal(result.seq[1].dep,minute(iso(26)))
- assert.equal(result.changes[0].spare,3)
+ assert.equal(result.changes[0].minutes,1)
+ assert.equal(result.changes[0].spare,5)
  assert.ok(card(result,0,{...query,from:{name:'A'},to:{name:'B'}},result.elapsed,true,false).includes('Platforms 6 → 5'))
  assert.equal(rank(net,[timed(26)],{...query,arrive:true,at:minute(iso(30))}).list.length,0)
  assert.equal(rank(net,[timed(26)],{...query,arrive:true,at:minute(iso(50))}).list.length,1)
@@ -99,11 +103,11 @@ test('London times span midnight and British Summer Time',()=>{
  assert.ok(Number.isNaN(minute('2027-03-28T01:30')))
 })
 
-import {interchanges} from '../tfl.js'
-import {rideKey} from '../routing.js'
 const cam=n=>'9400ZZLUCTN'+n
-const viaKx=at({...ride('northern',cam(3),'9400ZZLUKSX5'),interChangePosition:'AFTER',interChangeDuration:3,obstacles:[{type:'ESCALATOR',position:'AFTER'}]},15,20)
+const viaKx=at({...ride('northern',cam(3),'9400ZZLUKSX5'),arrivalPoint:{...pt('9400ZZLUKSX5'),lat:51.530838,lon:-.121890},
+ interChangePosition:'AFTER',interChangeDuration:13,obstacles:[{type:'ESCALATOR',position:'AFTER'}]},15,20)
 const pic=(d,term)=>at({...ride('piccadilly','9400ZZLUKSX7','9400ZZLUHBN4'),
+  departurePoint:{...pt('9400ZZLUKSX7'),lat:51.530981,lon:-.122965},
   path:{stopPoints:[{id:'940GZZLURSQ'},{id:'940GZZLUHBN'}]},
   routeOptions:[{lineIdentifier:{id:'piccadilly'},directions:[term],direction:'Inbound'}]},d,d+4)
 const outside=(distance,duration,steps=[{}])=>({mode:{id:'walking'},duration,distance,instruction:{steps}})
@@ -144,7 +148,8 @@ test('Charing Cross counts a zero-second station connector once and retains the 
  assert.equal(j.paths.at(-1).metresOut,893)
  assert.equal(j.paths.at(-1).stairTime,2)
  assert.ok(j.paths.at(-1).unknown)
- assert.equal(j.end-j.start,45)
+ assert.equal(j.paths.at(-1).inside,4)
+ assert.equal(j.end-j.start,43)
 })
 test('Different Tube termini are interchangeable only across the same served section',()=>{
  assert.equal(rideKey(pic(23,'A')),rideKey(pic(26,'B')))
@@ -156,4 +161,72 @@ test('TfL-resolved addresses trigger relevant interchanges, respecting mode filt
  assert.ok(interchanges(net,q,legs).some(a=>a.via==='940GZZLUKSX'))
  assert.deepEqual(interchanges(net,{...q,prefs:{...defaults,modes:['bus']}},legs),[])
  assert.ok(read('venues').some(([name,,,addr])=>name==='Peacock Theatre'&&addr.includes('Portugal Street')))
+})
+
+const stampMs=(m,seconds=0)=>new Date((query.at+m)*60000+seconds*1000).toISOString()
+const prediction=(m,p={})=>({naptanId:'940GZZLUCTN',platformName:'Southbound - Platform 4',towards:'Morden via Bank',
+ lineId:'northern',direction:'inbound',vehicleId:'123',timestamp:stampMs(0),expectedArrival:stampMs(m),destinationNaptanId:'940GZZLUMDN',...p})
+const onward=m=>prediction(m,{naptanId:'940GZZLUKSX',lineId:'piccadilly',towards:'Heathrow T5 via T2&3',platformName:'Westbound - Platform 5',destinationNaptanId:'940GZZLUHR5'})
+const live=(a,b)=>({...query,when:'now',boardAt:query.at*60000,boards:new Map([['940GZZLUCTN',a],['940GZZLUKSX',b]])})
+test('A live first wait and delayed train change the next boarding. A transfer cannot use a too-early prediction',()=>{
+ const q=live([prediction(12),prediction(17)],[onward(25),onward(28)])
+ const j=rank(net,[kx(26,'Rayners Lane')],q).list[0]
+ assert.deepEqual(j.seq.map(r=>r.source),['live','live'])
+ assert.deepEqual(j.seq.map(r=>r.dep-query.at),[17,28])
+ assert.deepEqual(j.paths.map(w=>w.spare),[4,3,0])
+ assert.equal(j.start,query.at)
+ assert.equal(j.end-j.start,43)
+ const html=card(j,0,{...q,to:{name:'Test'}},43,true,false)
+ assert.match(html,/4 min wait/);assert.match(html,/Heathrow T5/);assert.match(html,/Live/)
+ assert.doesNotMatch(card(j,0,{...q,to:{name:'Test'}},43,true,true),/>Live</)
+})
+test('Fallback beyond the board is labelled, including timetable-only routes and board failures',()=>{
+ const q=live([prediction(15)],[onward(22)])
+ const j=rank(net,[kx(26,'Rayners Lane')],q).list[0]
+ assert.deepEqual(j.seq.map(r=>r.source),['live','scheduled'])
+ assert.match(j.seq[1].fallback,/Beyond/)
+ assert.match(card(j,0,q,39,false,false),/Scheduled/)
+ assert.match(rank(net,[kx(26,'A')],live(null,[])).list[0].seq[0].fallback,/unavailable/)
+ assert.equal(rank(net,[kx(26,'A')],{...q,when:'leave'}).list[0].seq[0].source,'scheduled')
+ assert.equal(rank(net,[kx(26,'A')],live([prediction(22)],[])).list.length,0)
+})
+test('Wrong branches, wrong platforms, short turns, stale data and wrong bus poles do not become live departures',()=>{
+ const r=rank(net,[kx(26,'A')],query).list[0].seq[0]
+ assert.ok(serves(net,r,prediction(15)))
+ assert.ok(!serves(net,r,prediction(15,{towards:'Morden via CX'})))
+ assert.ok(!serves(net,r,prediction(15,{platformName:'Southbound - Platform 2'})))
+ assert.ok(!serves(net,r,prediction(15,{destinationNaptanId:'940GZZLUEUS'})))
+ assert.ok(!fresh(prediction(15,{timestamp:stampMs(-4)}),query.at*60000))
+ const l=ride('63','490000129D','490000080B','bus')
+ l.routeOptions[0].directions=['Honor Oak']
+ const p={naptanId:boardId(l.departurePoint),lineId:'63',destinationName:'Honor Oak'}
+ assert.ok(serves(net,{leg:l},p))
+ assert.ok(!serves(net,{leg:l},{...p,naptanId:'490000129X'}))
+ assert.ok(!serves(net,{leg:l},{...p,destinationName:'Clerkenwell'}))
+})
+test('Use second-resolution arrival at the interchange when the same vehicle can be tracked',()=>{
+ const atKx=prediction(21,{naptanId:'940GZZLUKSX',platformName:'Southbound - Platform 8',expectedArrival:stampMs(21,40)})
+ const q=live([prediction(15)],[atKx,onward(26),onward(29)])
+ const j=rank(net,[kx(26,'Rayners Lane')],q).list[0]
+ assert.equal(j.seq[0].both,true)
+ assert.equal(j.seq[1].dep-query.at,29)
+})
+test('Find nearby Camden Town independently and distinguish both school entrances',()=>{
+ assert.equal(nearestTube(net,[51.539,-.146]).id,'940GZZLUCTN')
+ const matches=read('venues').filter(v=>v[0].startsWith('Westminster Under School'))
+ assert.ok(matches.some(v=>v[3].includes('27 Vincent Square')))
+ assert.ok(matches.some(v=>v[3].includes('22 Chapter Street')))
+})
+test('Walking farther to board a train that calls at the nearer station does not improve equal arrivals',()=>{
+ const nearer=at(ride('northern',cam(4),'9400ZZLUKSX5'),18,23)
+ const farther=at({...ride('northern','9400ZZLUCFM2','9400ZZLUKSX5'),path:{stopPoints:[{id:'940GZZLUCTN'},{id:'940GZZLUEUS'},{id:'940GZZLUKSX'}]}},16,23)
+ const a=journey([outside(500,8),nearer]),b=journey([outside(900,15),farther])
+ const j=rank(net,[b,a],{...query,when:'now'}).list[0]
+ assert.equal(j.seq[0].leg.departurePoint.individualStopId,cam(4))
+})
+test('Group equivalent Camden platforms without suppressing a different branch at Euston',()=>{
+ const route=(a,b,d)=>journey([outside(500,8),at(ride('northern',cam(a),eu(b)),d,d+4)])
+ const result=rank(net,[route(3,3,17),route(4,3,15),route(4,5,16)],query)
+ assert.equal(result.list.length,2)
+ assert.equal(result.list[0].seq[0].dep,query.at+15)
 })

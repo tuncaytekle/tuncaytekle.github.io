@@ -1,18 +1,33 @@
 import {rank,stamp,now,speed,split} from './routing.js'
-import {metres,point,mode,stopId,checkAccess} from './access.js'
+import {metres,point,mode} from './access.js'
+import {boardId} from './boards.js'
 
 const API='https://api.tfl.gov.uk/'
+// Share short-lived public stop data between searches. Never persist
+// personal queries, or use an expired prediction to fill a missing service.
+const recent=new Map()
+let resume=0
 export const postcode=/^[a-z]{1,2}\d[a-z0-9]?\s*\d[a-z]{2}$/i
 async function get(path,signal,limit=10500){
+ const ttl=path.endsWith('/Arrivals')?25000:path==='Disruptions/Lifts'?45000:0
+ if(ttl&&recent.get(path)?.until>Date.now())return recent.get(path).value
+ if(resume>Date.now())throw new Error('TfL is busy. Please try again in a minute.')
  const abort=new AbortController()
  const stop=()=>abort.abort()
  if(signal?.aborted)stop()
  signal?.addEventListener('abort',stop,{once:true})
  const timer=setTimeout(stop,limit)
  try{
-   const r=await fetch(API+path,{signal:abort.signal})
-   if(r.status===429)throw new Error('TfL is busy. Please try again in a minute.')
+   const r=await fetch(API+path,{signal:abort.signal,cache:'no-store'})
+   if(r.status===429){
+     resume=Date.now()+1000*Math.min(60,Number(r.headers.get('Retry-After'))||15)
+     throw new Error('TfL is busy. Please try again in a minute.')
+   }
    const json=await r.json()
+   if(ttl&&r.ok&&Array.isArray(json)){
+     for(const [k,v] of recent)if(v.until<Date.now())recent.delete(k)
+     recent.set(path,{until:Date.now()+ttl,value:json})
+   }
    if(r.ok||r.status===300||r.status===404||r.status===400)return json
    throw new Error('TfL could not process this search.')
  }finally{clearTimeout(timer);signal?.removeEventListener('abort',stop)}
@@ -29,7 +44,8 @@ export async function liftFeed(signal){
 }
 export async function arrivals(id,signal){
  const data=await get('StopPoint/'+encodeURIComponent(id)+'/Arrivals',signal,5800)
- return Array.isArray(data)?data:[]
+ if(!Array.isArray(data))throw Error('Live board unavailable')
+ return data
 }
 function options(d){
  return (d?.disambiguationOptions||[]).filter(o=>o.place&&o.place.lat>51&&o.place.lat<52&&o.place.lon>-.95&&o.place.lon<.9)
@@ -72,7 +88,8 @@ export function interchanges(net,q,legs=[]){
     Object.values(s.platforms).some(ps=>ps.some(row=>row[1]===service)))
  if(a[0]>51.533&&b[0]<51.525&&b[0]>51.492&&b[1]>-.19&&b[1]<-.09&&nearby(a,'northern')&&nearby(b,'piccadilly'))
    choices.push({mode:'tube,walking',via:'940GZZLUKSX'})
- if(a[0]>51.54&&a[1]>-.28&&a[1]<-.09&&b[0]<51.526&&b[1]>-.18&&b[1]<-.08)
+ if(a[0]>51.533&&a[1]>-.28&&a[1]<-.09&&b[0]<51.526&&b[1]>-.18&&b[1]<-.08&&
+     (a[0]>51.54||nearby(a,'northern')&&nearby(b,'victoria')))
    choices.push({mode:'tube,walking',via:'940GZZLUEUS',includeAlternativeRoutes:true})
  if(a[0]>51.523&&a[0]<51.539&&a[1]>-.155&&a[1]<-.111&&b[0]<51.508&&b[0]>51.495&&b[1]>-.13&&b[1]<-.103){
    choices.push({mode:'tube,walking',via:'940GZZLUGPK',accessibilityPreference:'NoSolidStairs'})
@@ -80,18 +97,74 @@ export function interchanges(net,q,legs=[]){
  }
  return choices
 }
+export function nearestTube(net,coords){
+ if(!coords)return null
+ let best=null
+ for(const s of Object.values(net.stations)){
+   if(!s.coords?.length)continue
+   const id=Object.values(s.platforms).flat().find(row=>row[6]?.startsWith('940GZZLU'))?.[6]
+   if(!id)continue
+   // StationPoints.csv B-CAM, Camden High Street entrance to the ticket hall.
+   const entrance=id==='940GZZLUCTN'?[51.539246,-.14277]:s.coords
+   const distance=metres(coords,entrance)
+   if(distance<=950&&(!best||distance<best.distance))best={id,coords:entrance,distance}
+ }
+ return best
+}
+// Route the street and rail portions separately. This makes a nearby
+// boarding station eligible even if it was absent from all door-to-door hits.
+async function nearby(net,q,legs,extra,run,signal){
+ if(q.via||q.prefs.modes.length&&!q.prefs.modes.includes('tube'))return
+ const start=q.from.coords||point(legs?.[0]?.departurePoint)
+ const end=q.to.coords||point(legs?.at(-1)?.arrivalPoint)
+ const station=nearestTube(net,start)
+ if(!station||metres(start,end)<1200)return
+ if(station.distance<60&&station.id!=='940GZZLUCTN')return
+ const walk=station.distance<60?Promise.resolve([]):get('Journey/JourneyResults/'+location(q.from)+'/to/'+location(station)+'?mode=walking&walkingSpeed=Average&applyHtmlMarkup=false',signal,5200)
+   .then(d=>d.journeys?.find(j=>j.legs.length&&j.legs.every(l=>mode(l)==='walking')&&
+       metres(point(j.legs.at(-1).arrivalPoint),station.coords)<120&&metres(point(j.legs[0].departurePoint),start)<150)?.legs)
+   .catch(()=>null)
+ const entry={id:station.id,walk}
+ // Shift only the service search window to include trains the inflated
+ // Camden entry time would miss. The station time is computed in routing.js.
+ const offset=q.arrive?0:Math.round(station.distance*.06/speed(q.prefs)*1.25)-(entry.id==='940GZZLUCTN'?7:0)
+ const args=[{mode:'tube,walking',journeyPreference:'LeastInterchange'},
+    ...(extra.length?extra.filter(a=>a.mode==='tube,walking').slice(0,2):[{mode:'tube,walking',includeAlternativeRoutes:true}])]
+ await Promise.all(args.map(a=>run(a,q.at+offset,entry)))
+}
+async function readBoards(net,sources,q,signal,batch){
+ // Prioritise complete journeys and their interchanges before the long tail.
+ const preview=rank(net,sources,q)
+ const trips=[...preview.list.map(j=>j.seq.map(r=>r.leg)),...sources.map(s=>split(s.journey.legs).rides)]
+ // Request each physical stop once. Prioritise boarding points (including
+ // interchanges), then try to identify the same vehicle at the next stop.
+ const ids=new Set()
+ for(const end of ['departurePoint','arrivalPoint'])for(const rides of trips)for(const l of rides){
+   const id=boardId(l[end])
+   if(id)ids.add(id)
+ }
+ q.boards??=new Map()
+ const missing=[...ids].filter(id=>!q.boards.has(id)).slice(0,Math.max(0,12-q.boards.size))
+ await batch(missing.map(id=>async()=>{
+   try{q.boards.set(id,await arrivals(id,signal))}
+   catch{q.boards.set(id,null)}
+ }))
+ q.boardAt=Date.now()
+ q.at=Math.floor(q.boardAt/60000)
+}
 export async function search(net,q,signal,onUpdate){
  const path='Journey/JourneyResults/'+location(q.from)+'/to/'+location(q.to)+'?'
  let sources=[],failure='',ok=0,partial=0,disambiguation=null,complete=0
  const variants=plans(q)
- const live=Math.abs(now()-q.at)<60
- const liftTask=live?liftFeed(signal).then(v=>q.lifts=v).catch(()=>q.lifts=null):Promise.resolve()
+ const live=q.when==='now'&&!q.arrive
+ const nearTime=live||Math.abs(now()-q.at)<60
+ const liftTask=nearTime?liftFeed(signal).then(v=>q.lifts=v).catch(()=>q.lifts=null):Promise.resolve()
  const run=async (args,at=q.at,entry=null)=>{
    const st=stamp(at)
    const params=new URLSearchParams({
      date:st.slice(0,10).replaceAll('-',''),time:st.slice(11).replace(':',''),timeIs:q.arrive?'Arriving':'Departing',
      routeBetweenEntrances:true,combineTransferLegs:false,calcOneDirection:true,walkingSpeed:'Average',
-     useRealTimeLiveArrivals:live,applyHtmlMarkup:false,...args
+     useRealTimeLiveArrivals:nearTime,applyHtmlMarkup:false,...args
    })
    if(q.via)params.set('via',q.via.id||coordinates(q.via))
    try{
@@ -107,9 +180,10 @@ export async function search(net,q,signal,onUpdate){
          if(!journey.legs?.length)continue
          if(entry){
            const {rides,walks}=split(journey.legs)
-           const link=entry.paths.get(stopId(rides[0]?.departurePoint))
-           if(rides.length!==1||!link||walks[0].some(l=>l.isDisrupted||l.disruptions?.length||l.plannedWorks?.length))continue
-           journey={...journey,legs:[...link,rides[0],...walks[1]]}
+           const approach=await entry.walk
+           if(!approach||!rides.length||rides[0].departurePoint.naptanId!==entry.id||mode(rides[0])!=='tube')continue
+           const access=walks[0].map(l=>({...l,stationAccess:true}))
+           journey={...journey,legs:[...approach,...access,...journey.legs.slice(walks[0].length)]}
          }
          sources.push({journey,safe:!!args.accessibilityPreference,args})
        }
@@ -143,32 +217,12 @@ export async function search(net,q,signal,onUpdate){
  const requests=extra.map(a=>()=>run(a))
  for(const a of extra)if(a.via==='940GZZLUKSX')
    requests.push(()=>run(a,q.at+(q.arrive?8:-8)))
- if(requests.length)await batch(requests)
+ await Promise.all([batch(requests),nearby(net,q,legs,extra,run,signal)])
  if(signal.aborted)return
- // A least-changes search sometimes starts one or two stations farther
- // away. Check a direct train from the closer station too. Only reuse a
- // complete address-to-platform approach for the identical boarding point.
- if(!q.via&&(!q.prefs.modes.length||q.prefs.modes.includes('tube'))){
-   const tube=sources.map(s=>split(s.journey.legs)).filter(j=>mode(j.rides[0])==='tube'&&j.walks[0].length)
-   const distance=j=>j.walks[0].reduce((m,w)=>m+(w.distance||0),0)
-   tube.sort((a,b)=>distance(a)-distance(b))
-   const nearest=tube[0],direct=tube.find(j=>j.rides.length===1)
-   const id=nearest?.rides[0].departurePoint.naptanId
-   if(id&&direct&&distance(direct)>distance(nearest)+250&&id!==direct.rides[0].departurePoint.naptanId){
-     const paths=new Map()
-     for(const {walks,rides} of tube){
-       const p=rides[0].departurePoint
-       if(p.naptanId===id&&p.individualStopId&&!paths.has(stopId(p)))paths.set(stopId(p),walks[0])
-     }
-     // A station-origin query still includes TfL's own entry time.
-     const link=nearest.walks[0]
-     const access=checkAccess(net,null,nearest.rides[0],link,{},q.lifts,q.prefs)
-     const station=link.at(-1)
-     const extra=access.stationBase&&!station.instruction?.steps?.length?Math.max(0,station.duration-access.stationBase-access.stairTime):0
-     const offset=q.arrive?0:Math.max(0,Math.ceil(distance(nearest)*.06/speed(q.prefs))-extra)
-     if(paths.size)await run({mode:'tube,walking',journeyPreference:'LeastInterchange'},q.at+offset,{id,paths})
-     if(signal.aborted)return
-   }
+ if(live){
+   onUpdate?.(complete,variants.length,'boards')
+   await readBoards(net,sources,q,signal,batch)
+   if(signal.aborted)return
  }
  let result=rank(net,sources,q)
  // A tight initial itinerary need not mean that there is no suitable later service.
@@ -178,7 +232,9 @@ export async function search(net,q,signal,onUpdate){
    const shift=Math.max(9,Math.min(35,q.prefs.spare+7+(q.prefs.walking?5:0)))
    await batch(more.map(a=>()=>run(a,q.at+(q.arrive?-shift:shift))))
    if(signal.aborted)return
+   if(live)await readBoards(net,sources,q,signal,batch)
+   if(signal.aborted)return
    result=rank(net,sources,q)
  }
- return {...result,sources,partial,checked:Date.now(),live}
+ return {...result,sources,partial,checked:Date.now(),live,nearTime,legs}
 }
