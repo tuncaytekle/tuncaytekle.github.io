@@ -122,6 +122,15 @@ export function checkAccess(net,prev,next,walks,source,notices,prefs){
   if(same)info.push(`Stay at the same stop${a.stopLetter?' ('+a.stopLetter+')':''}. No crossing needed.`)
   if(pb?.entry&&!prev)info.push('Step-free entrance · '+pb.entry)
   const active=obs.filter(o=>['ESCALATOR','LIFT','STAIRS','RAMP'].includes(o.type))
+  // TfL sometimes drops the station obstacles when a street address is
+  // attached. Match the directional platform, never the whole station.
+  const camden=!prev&&line(next)==='northern'&&/^9400ZZLUCTN[34]$/.test(stopId(b))
+  const holborn=!next&&line(prev)==='piccadilly'&&stopId(a)==='9400ZZLUHBN4'
+  const standard=(camden||holborn)&&!active.some(o=>o.type==='LIFT')&&active.filter(o=>o.type==='STAIRS').length<=1
+  if(standard&&!active.length){
+    for(const type of camden?['ESCALATOR','STAIRS']:['STAIRS','ESCALATOR','ESCALATOR'])
+      active.push({type,incline:camden?'DOWN':'UP'})
+  }
   let escalators=active.filter(o=>o.type==='ESCALATOR').length
   let lifts=active.filter(o=>o.type==='LIFT').length
   const stairObs=active.filter(o=>o.type==='STAIRS')
@@ -144,6 +153,12 @@ export function checkAccess(net,prev,next,walks,source,notices,prefs){
     info.push(...out.map(o=>o.message))
   }
   const counts=[]
+  // Approximate flight sizes, corroborated by TfL's directional station
+  // obstacles, London Drum's station guide and OSM way 431299974 at Holborn.
+  if(standard){
+    counts.push({count:camden?22:20,incline:camden?'DOWN':'UP'})
+    info.push(camden?'Camden High Street has level access to the ticket hall. The Kentish Town Road entrance has about 5 additional steps.':'From the westbound Piccadilly platform, take the stairs up and then two escalators to the street.')
+  }
   // Covent Garden's lift landing links to each Piccadilly platform via 19 fixed steps.
   // OSM ways 569883382 & 569883386, corroborated by stepfreerail.com/stations/CoventGarden.shtml.
   if(cg && (lifts||stairObs.length===1||!obs.length)){
@@ -152,22 +167,34 @@ export function checkAccess(net,prev,next,walks,source,notices,prefs){
   }
   const outdoor=walks.filter(w=>w.instruction?.steps?.length)
   for(const w of outdoor)counts.push(...streetSteps(geometry(w),net.steps))
-  let unknown=stairObs.length>(cg?1:0) || outdoor.some(w=>(w.instruction.steps||[]).some(x=>/\b(stairs|steps|staircase)\b/i.test([x.descriptionHeading,x.description,x.trackType].join(' '))))&&!counts.length
+  const unknown=stairObs.length>(cg||standard?1:0) || outdoor.some(w=>(w.instruction.steps||[]).some(x=>/\b(stairs|steps|staircase)\b/i.test([x.descriptionHeading,x.description,x.trackType].join(' '))))&&!counts.some(c=>c.id)
   const sum=arr=>arr.reduce((n,v)=>n+v.count,0)
   const count=sum(counts),above=count>prefs.maxSteps || ['UP','DOWN'].some(d=>sum(counts.filter(x=>x.incline===d || !x.incline))>prefs[d==='UP'?'maxUp':'maxDown'])
   const unverified=train&&!cross&&!path&&!active.length&&!source.safe&&!cg
   const tag=change?stationLabel:train?stationLabel:'Walking route'
   if(counts.some(v=>v.id))info.push('Possible outdoor steps mapped by OpenStreetMap. Check signs on the walk.')
-  if(count)warnings.push(`${tag} · ${count} mapped steps${above?' exceed your preference':''}. ${above?'Extra time included.':''}`.trim())
+  const stepsLabel=standard?'About '+count+' steps'+(counts.length===1?(camden?' down':' up'):''):count+' mapped steps'
+  if(count)warnings.push(`${tag} · ${stepsLabel}.${above?' Extra time included.':''}`)
   if(unknown)warnings.push(`${tag} · Stairs, count unknown. Extra time included.`)
   if(prefs.strict && (above||unknown||unverified))excluded.push(tag+(above?' · Too many steps':' · Stair count unconfirmed'))
   if(unverified)info.push('Station access unconfirmed. Check signs for stairs.')
   if(source.safe && !count && !unknown && train && !cross)info.push('TfL routed to avoid fixed stairs.')
   const mapped=linked?s.dist[from+':'+to]:0
   const distance=(!escalators&&!stairObs.length)?mapped||0:0
-  const stairTime=Math.ceil((count?count*(prefs.buggy?5:3)/60:0)+(above?1:0))+(unknown?Math.max(stairObs.length,1)*(prefs.buggy?3:2):0)
+  // A station allowance already covers traversing the staircase. Add
+  // only the extra handling time there, not a second full stair walk.
+  const covered=!change&&train&&walks.some(w=>w.interChangeDuration||(!w.instruction?.steps?.length&&w.duration))
+  const additional=standard||covered&&stairObs.length
+  const stairTime=(additional?Math.ceil(count/25):Math.ceil(count*(prefs.buggy?5:3)/60)+(above?1:0))+
+    (unknown?Math.max(stairObs.length,1)*(additional?1:prefs.buggy?3:2):0)
+  const restricted=[prev,next,...walks].some(l=>l?.isDisrupted||[...(l?.disruptions||[]),...(l?.plannedWorks||[])].some(n=>
+    /escalator|crowd|congestion|entrance|exit.only|queue|station (?:is )?closed/i.test(n.description||n.summary||'')))
+  // Estimated unqueued station time before any extra stair allowance.
+  // Never shorten a train-to-train connection or a disrupted access path.
+  const stationBase=standard&&!restricted?(camden?2:3):0
   const branch=s?.id==='HUBEUS'&&change&&pa&&pb&&[pa.service,pb.service].includes('northern')?[pa,pb].find(x=>x.service==='northern'):null
   const viaBank=branch&&['6','3'].includes(branch.num)
-  const branchLabel=branch?(viaBank?'Northern via Bank':'Northern via Charing Cross'):''
-  return {cross,euston,platforms,branchLabel,same,letter:same?a.stopLetter:'',waterloo,stationLabel,features,lifts,escalators,above,unknown,unverified,count,distance,stairTime,warnings,excluded,info,key:[stopId(a),stopId(b)].join('>')}
+  const branchLabel=branch?(viaBank?'Northern via Bank':'Northern via Charing Cross'):
+    change&&[prev,next].some(l=>line(l)==='northern'&&[l.departurePoint,l.arrivalPoint].some(p=>/^9400ZZLUKSX[45]$/.test(stopId(p))))?'Northern via Bank':''
+  return {cross,euston,platforms,branchLabel,same,letter:same?a.stopLetter:'',waterloo,stationLabel,features,lifts,escalators,above,unknown,unverified,count,distance,stairTime,stationBase,estimated:standard,warnings,excluded,info,key:[stopId(a),stopId(b)].join('>')}
 }

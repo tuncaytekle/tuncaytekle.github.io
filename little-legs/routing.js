@@ -21,7 +21,14 @@ export const dist=m=>m>=1000?(m/1000).toFixed(1)+' km':m+' m'
 export const walkMode=l=>['walking','transfer','interchange-secure','interchange-keep-sitting'].includes(mode(l))
 export const service=l=>l?.routeOptions?.[0]?.name || l?.mode?.name || mode(l)
 export const dir=l=>l?.routeOptions?.[0]?.directions?.[0]||''
-export const rideKey=l=>[mode(l),line(l),stopId(l.departurePoint),stopId(l.arrivalPoint),l.routeOptions?.[0]?.direction,dir(l)].join('|')
+export function rideKey(l){
+ const stops=l.path?.stopPoints
+ // A westbound Piccadilly service can have a different terminus but
+ // take exactly the same platforms and stops over the requested section.
+ const segment=mode(l)==='tube'&&l.departurePoint.individualStopId&&l.arrivalPoint.individualStopId&&
+   stops?.length&&stops.every(s=>s.id)?stops.map(s=>s.id).join(','):dir(l)
+ return [mode(l),line(l),stopId(l.departurePoint),stopId(l.arrivalPoint),l.routeOptions?.[0]?.direction,segment].join('|')
+}
 const unique=a=>[...new Set(a)]
 const sum=(a,f)=>a.reduce((v,k)=>v+f(k),0)
 export function split(legs){
@@ -32,6 +39,21 @@ export function split(legs){
  }
  return {rides,walks}
 }
+// TfL street walks can start on the platform even when there is a separate
+// exit leg. Some also include a zero-second 'leave Underground' connector
+// in the distance. Split only explicitly identified station sections.
+function stationPart(w,prev,next){
+ const steps=w.instruction?.steps||[]
+ const name=s=>s?.streetName||s?.description||''
+ const start=steps[0],end=steps.at(-1)
+ if(isRail(prev)&&/^leave (underground|rail|dlr|overground)\b/i.test(name(start))&&start.travelTime===0)return [start]
+ if(isRail(next)&&/^enter (underground|rail|dlr|overground)\b/i.test(name(end))&&end.travelTime===0)return [end]
+ if(isRail(prev)&&/\bplatform\s*\d+\b/i.test(name(start))){
+   const street=steps.findIndex((s,i)=>i>0&&s.streetName&&!/\bplatform\b/i.test(s.streetName))
+   if(street>0)return steps.slice(0,street)
+ }
+ return []
+}
 function movement(net,legs,prev,next,source,q){
  const p=q.prefs, rate=speed(p)*1000/60
  const x=checkAccess(net,prev,next,legs,source,q.lifts,p)
@@ -41,17 +63,21 @@ function movement(net,legs,prev,next,source,q){
  const upcoming=next?.interChangePosition==='BEFORE'?+next.interChangeDuration||0:0
  const internal=legs.filter(l=>!l.instruction?.steps?.length && (l.interChangeDuration || (transit && (!l.distance||l.distance<180) && l.departurePoint?.icsCode && l.departurePoint.icsCode===l.arrivalPoint?.icsCode)))
  const outdoor=legs.filter(l=>!internal.includes(l))
- let metresOut=0,minsOut=0,bad=false
+ let metresOut=0,minsOut=0,bad=false,embedded=0,embeddedMin=0
  for(const w of outdoor){
    const straight=metres(point(w.departurePoint),point(w.arrivalPoint))
    const invalid=(straight>100 && straight>1.12*(w.distance||0))||(w.path?.lineString && !geometry(w).length && straight>60)
    const m=invalid?Math.max(Math.ceil(straight*1.3),w.distance||0):Math.round(w.distance||0)
    bad||=!!invalid
-   metresOut+=m
-   // TfL may include waiting for the first departure in the duration of the first walk.
-   const walkSeconds=w.instruction?.steps?.at(-1)?.cumulativeTravelTime
-   const floor=first&&next&&walkSeconds?Math.min(w.duration,Math.ceil(walkSeconds/60)):w.duration
-   minsOut+=Math.max(m?Math.ceil(m/rate):0,floor||0)
+   const part=!invalid&&(internal.length||x.stationBase)?stationPart(w,prev,next):[]
+   const overlap=Math.min(m,sum(part,s=>s.distance||0))
+   embedded+=overlap
+   embeddedMin+=Math.ceil(sum(part,s=>s.travelTime||0)/60)
+   metresOut+=m-overlap
+   // The chosen speed is a door-to-door walking pace. TfL's duration can
+   // include its own pace, wait for a service and station time. Use it as
+   // a fallback only where we don't have a distance.
+   minsOut+=m?Math.ceil((m-overlap)/rate):w.duration||0
  }
  if(bad)x.warnings.push('Walking distance uncertain. Allow extra time and check the map.')
  const implicit=change&&!legs.length&&!x.same&&!transit
@@ -63,17 +89,20 @@ function movement(net,legs,prev,next,source,q){
  }
  const pathMin=sum(internal,l=>Math.max(+l.interChangeDuration||0,l.duration||0))
  const overhead=Math.max(prior,upcoming)
- const pathDist=Math.max(x.distance,sum(internal,l=>l.distance||0))
- let inside=Math.max(pathMin,Math.ceil(pathDist/rate))
+ const pathDist=Math.max(x.distance,sum(internal,l=>l.distance||0),embedded)
+ let inside=Math.max(pathMin,embeddedMin,Math.ceil(pathDist/rate))
  if(!outdoor.length&&!implicit)inside=Math.max(inside,overhead)
- if(x.cross)inside=Math.max(1,inside)
+ if(x.stationBase){
+   inside=Math.max(x.stationBase+(p.walking?1:0),Math.ceil(pathDist/rate))
+   x.info.push('Station time is an estimate for normal access. Allow longer if there’s a queue.')
+ }else if(x.cross)inside=Math.max(1,inside)
  else if(!x.same && (inside || transit)){
    if(!inside&&!outdoor.length)inside=change?4:3
    // Adjust only the approximate walking portion, keeping TfL's allowance as a floor.
-   if(p.walking && inside>2)inside=Math.max(inside+Math.ceil((inside-2)*Math.max(0,3/speed(p)-1)),Math.ceil(pathDist/rate)+x.lifts)
+   if(p.walking && inside>2)inside=Math.max(pathMin+Math.ceil(Math.max(0,pathMin-2)*Math.max(0,3/speed(p)-1)),inside,Math.ceil(pathDist/rate)+x.lifts)
    if(x.lifts)inside+=1
  }
- const moving=Math.max(minsOut+inside,overhead,x.same?1:0)
+ const moving=Math.max(minsOut+inside,x.stationBase?0:overhead,x.same?1:0)
  const custom=change?p.extra?.[x.key]||0:0
  const minutes=moving+x.stairTime+custom
  if(change&&p.maxTransfer>0&&minutes>p.maxTransfer)x.excluded.push('Change over '+p.maxTransfer+' min at '+x.stationLabel)
@@ -82,7 +111,7 @@ function movement(net,legs,prev,next,source,q){
  if(custom)x.info.push('Includes your '+custom+' extra min for this change.')
  if(x.distance)x.info.push(dist(x.distance)+' on the mapped step-free interchange.')
  const minSpare=change?Math.max(p.spare,['national-rail','river-bus','coach'].includes(mode(next))&&p.spare?4:0):0
- return {...x,legs,change,first,last,metres:metresOut+pathDist,minutes,minSpare,inside,bad}
+ return {...x,legs,change,first,last,metres:metresOut+pathDist,metresOut,minsOut,minutes,minSpare,inside,bad}
 }
 function timed(l,net){
  return {leg:l,dep:minute(l.departureTime),arr:minute(l.arrivalTime),key:rideKey(l),
@@ -133,6 +162,14 @@ function result(net,src,q,pool){
    path.spare=i<n?seq[i].dep-path.finish:0
  })
  const changes=paths.filter(w=>w.change)
+ // Show the cost of the spare-time preference without silently dropping it.
+ // This is informational only, never a substitute for the planned connection.
+ let tight=null
+ if(!q.arrive&&n===2&&mode(rides[1])==='tube'&&paths[1].minSpare){
+   const alt=matchRide(pool,rides[1],paths[1].finish,false)
+   if(alt&&alt.dep<seq[1].dep&&alt.arr<seq[1].arr&&!alt.leg.isDisrupted&&!alt.leg.disruptions?.length&&!alt.leg.plannedWorks?.length)
+     tight={minutes:alt.arr+paths[2].minutes-start,dep:alt.dep,spare:alt.dep-paths[1].finish}
+ }
  const totalWalk=sum(paths,w=>w.minutes)
  const longest=Math.max(...paths.map(w=>w.minutes))
  const metresWalk=sum(paths,w=>w.metres)
@@ -141,7 +178,7 @@ function result(net,src,q,pool){
    (w.unknown||w.above?(q.prefs.buggy?7:4):0)+(w.unverified?3:0)+(w.waterloo&&q.prefs.buggy?5:0)+(w.bad?8:0)+
    (q.prefs.buggy?w.escalators*.8:0)+w.count*.08+(w.change&&w.spare<3?1:0))+longest*.3
  const signature=rides.map(l=>[line(l),stopId(l.departurePoint),stopId(l.arrivalPoint)].join(':')).join('/')||'walk'
- return {start,end,elapsed,seq,paths,changes,totalWalk,metresWalk,longest,effort,signature,
+ return {start,end,elapsed,seq,paths,changes,totalWalk,metresWalk,longest,effort,signature,tight,
   warnings:unique(warnings),excluded:unique(excluded),info:unique(info),source:src.safe?'TfL stairs avoided':'TfL standard',safe:src.safe}
 }
 export function rank(net,sources,q){
@@ -161,7 +198,8 @@ export function rank(net,sources,q){
  const good=all.filter(j=>!j.pending&&!j.excluded.length).sort((a,b)=>a.elapsed-b.elapsed)
  const cutoff=(good[0]?.elapsed||0)+q.prefs.detour
  good.sort((a,b)=>{
-   if(a.elapsed<=cutoff&&b.elapsed<=cutoff)return a.effort-b.effort||a.elapsed-b.elapsed||+b.safe-+a.safe
+   // Tiny differences in the effort estimate should not cost several minutes.
+   if(a.elapsed<=cutoff&&b.elapsed<=cutoff)return (a.effort+a.elapsed*.25)-(b.effort+b.elapsed*.25)||a.elapsed-b.elapsed||+b.safe-+a.safe
    return a.elapsed-b.elapsed||a.effort-b.effort
  })
  const list=good.filter((a,i)=>good.findIndex(b=>b.signature===a.signature)===i)
@@ -171,6 +209,12 @@ export function rank(net,sources,q){
    const i=list.indexOf(quickest)
    if(i>0)list.splice(i,1)
    list.splice(1,0,quickest)
+ }
+ // Keep the quickest Tube choice visible next to bus alternatives.
+ const tube=good.filter(j=>j.seq.some(r=>mode(r.leg)==='tube')).sort((a,b)=>a.elapsed-b.elapsed||a.effort-b.effort)[0]
+ if(tube&&!list.slice(0,3).some(j=>j.signature===tube.signature)){
+   const i=list.findIndex(j=>j.signature===tube.signature)
+   if(i>=3)list.splice(2,0,...list.splice(i,1))
  }
  return {list,excluded,pending}
 }

@@ -27,12 +27,19 @@ export const color=l=>colors[line(l)]||colors[mode(l)]||(isBus(l)?'#bc3036':'#17
 const stop=p=>esc(stopName(p)+(p?.stopLetter?' · Stop '+p.stopLetter:''))
 const chip=l=>`<span class="pill ${isBus(l)?'bus':''}" style="--lineColor:${color(l)}">${isBus(l)?icon('bus'):''}${esc(service(l))}</span>`
 const feature=x=>x.cross?'Cross the platform at '+x.stationLabel:x.same?'Stay at '+(x.letter?'stop '+x.letter:'the same stop')+' at '+x.stationLabel.replace(/ Station$/,''):'Change at '+x.stationLabel
+function accessTime(x,boarding){
+ if(x.minsOut>0&&x.inside){
+   const walk=x.minsOut+' min walk',station=(x.minutes-x.minsOut)+' min at '+x.stationLabel
+   return (boarding?[walk,station]:[station,walk]).join(' + ')
+ }
+ return x.minutes+' min '+(boarding?'to board':'after last stop')
+}
+const endpoints=j=>[accessTime(j.paths[0],true),accessTime(j.paths.at(-1),false)].map(esc).join('<br>')
 function description(j){
  if(!j.seq.length)return ['Walk all the way',`${dist(j.metresWalk)} at your pace. No changes or waits.`]
  const x=[...j.changes].sort((a,b)=>b.minutes-a.minutes)[0]
  if(!x){
-   const a=j.paths[0],b=j.paths.at(-1)
-   return [isBus(j.seq[0].leg)?'One bus, no changes':'Direct to '+stopName(j.seq[0].leg.arrivalPoint),`Allow ${a.minutes} min to board and ${b.minutes} min to reach your destination after getting off.`]
+   return [isBus(j.seq[0].leg)?'One bus, no changes':'Direct to '+stopName(j.seq[0].leg.arrivalPoint),'']
  }
  const detail=x.same?'No walk between buses':x.cross?'Level change':x.lifts?x.lifts+' lift'+(x.lifts>1?'s':''):x.escalators?'Escalator access':'Allow time between services'
  const note=[x.branchLabel,x.platforms,x.cross?'':detail,x.distance?dist(x.distance):''].filter(Boolean).join(' · ')
@@ -50,15 +57,16 @@ export function card(j,i,q,fast,opened,stale){
   <div class="banner" ${i?'style="background:#eef1e9;color:var(--muted)"':caution?'style="background:var(--warn);color:var(--caution)"':''}><span class="label">${!i&&!caution?icon('star'):''}${label}</span><span>${clockRange}</span></div>
   <div class="body"><div class="split"><div class="chips">${j.seq.length?j.seq.map(r=>chip(r.leg)).join(icon('right')):icon('walk')+' Walk'}</div>
   <div class="dur">${j.end-j.start} <small>min</small></div></div>
-  <h3>${esc(title)}</h3><p class="sub">${esc(sub)}</p>
-  ${j.changes.length?`<p class="detailtext">${j.paths[0].minutes} min to board · ${j.paths.at(-1).minutes} min after last stop</p>`:''}
+  <h3>${esc(title)}</h3>${sub?`<p class="sub">${esc(sub)}</p>`:''}
+  ${j.seq.length?`<p class="detailtext">${endpoints(j)}</p>`:''}
+  ${j.tight&&!stale?`<p class="sub">With the ${clock(j.tight.dep)} ${esc(service(j.seq[1].leg))} instead, ${j.tight.minutes} min total with ${j.tight.spare?j.tight.spare+' min':'no'} spare at the change.</p>`:''}
   ${j.warnings.map(warn).join('')}</div>
   <button class="bottom" data-action="expand" data-i="${i}" aria-controls="detail-${i}" aria-expanded="${opened}">${icon('walk')}<span>${j.totalWalk} min walking &amp; access${extra}</span>${icon('down')}</button>
   <div class="details" id="detail-${i}" ${opened?'':'hidden'}>${opened?detail(j,i,q,stale):''}</div></article>`
 }
 const tool=(action,name,i,k,ico,cls='action')=>`<button class="${cls}" data-action="${action}" data-i="${i}" data-k="${k}">${ico?icon(ico):''}${esc(name)}</button>`
 function instructions(x){
- const steps=x.legs.flatMap(l=>l.instruction?.steps||[]).map(s=>[s.descriptionHeading,s.description].filter(Boolean).join(' ').replace(/\s+/g,' ').trim()).filter(Boolean)
+ const steps=x.legs.flatMap(l=>l.instruction?.steps||[]).filter(s=>!(s.travelTime===0&&/^(enter|leave) underground/i.test(s.streetName||''))).map(s=>[s.descriptionHeading,s.description].filter(Boolean).join(' ').replace(/\s+/g,' ').trim()).filter(Boolean)
  return steps.length&&!x.bad?`<details><summary>Walking directions</summary><ol>${steps.map(s=>'<li>'+esc(s)+'</li>').join('')}</ol></details>`:''
 }
 const paras=a=>a.filter(Boolean).map(m=>'<p>'+esc(m)+'</p>').join('')
@@ -67,7 +75,8 @@ function detail(j,i,q,stale){
    const r=j.seq[k],prev=j.seq[k-1]
    const text=x.change?feature(x):x.first&&r?'Reach '+stop(r.leg.departurePoint):'Walk to '+esc(q.to.name)
    const head=`<div class="event"><time>${clock(x.begin)}</time><div><b>${x.change?esc(text):text}</b>
-     <p>${x.minutes} min${x.metres?' · '+dist(x.metres)+(x.inside?' mapped':''):''}${x.change?' · '+x.spare+' min spare':''}</p>
+     <p>${x.minutes} min${x.metresOut&&x.inside&&!x.change?' · '+dist(x.metresOut)+' outside':x.metres?' · '+dist(x.metres)+(x.inside?' mapped':''):''}${x.change?' · '+x.spare+' min spare':''}</p>
+     ${!x.change&&x.inside&&x.minsOut?`<p>${esc(accessTime(x,x.first))}</p>`:''}
      ${x.change&&isBus(prev.leg)&&isBus(r.leg)&&!x.same?'<p>'+stop(prev.leg.arrivalPoint)+' → '+stop(r.leg.departurePoint)+'</p>':''}
      ${paras([x.features.join(' → '),...x.info])}${instructions(x)}
      ${x.legs.length?tool('walkmap','Show on map',i,k):''}${x.lifts?tool('lift','Lift out',i,k):''}${x.change?tool('extra','Adjust time',i,k):''}
@@ -86,7 +95,7 @@ function detail(j,i,q,stale){
    </div></div>`
  }).join('')
  const known=j.paths.reduce((a,x)=>a+x.count,0)
- const stairSummary=(known?known+' mapped steps · ':'')+(j.paths.some(x=>x.unknown||x.unverified)?'Some step counts unknown':j.safe?'TfL searched to avoid stairs':'Access details may be incomplete')
+ const stairSummary=(known?(j.paths.some(x=>x.estimated)?'About '+known+' steps · ':known+' mapped steps · '):'')+(j.paths.some(x=>x.unknown||x.unverified)?'Some step counts unknown':j.safe?'TfL searched to avoid stairs':'Access details may be incomplete')
  return `<div class="tools">${tool('map','Map',i,0,'map','outline')}${tool('save','Save trip',i,0,'star','outline')}${tool('offline','Keep offline',i,0,null,'outline')}</div>
  <p>${j.metresWalk?dist(j.metresWalk)+' mapped · ':''}Longest walk or change ${j.longest} min</p><p>${stairSummary}</p>
  ${j.info.length?'<details open><summary>TfL service notices</summary>'+paras(j.info)+'</details>':''}

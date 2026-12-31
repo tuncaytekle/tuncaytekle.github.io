@@ -1,6 +1,6 @@
 import {point,initNetwork,line,stopId,stopName} from './access.js'
 import {clock,stamp,now,minute,defaults,rank} from './routing.js'
-import {stopSearch,search,arrivals} from './tfl.js'
+import {stopSearch,search,arrivals,postcode} from './tfl.js'
 import {esc,icon,card,links} from './ui.js'
 import {createMap} from './map.js'
 
@@ -20,12 +20,16 @@ const blank=()=>({from:null,to:null})
 let prefs={...structuredClone(defaults),...read('preferences',{})},places=blank(),saved=read('saved',[]),q,data,selected=-1,showAll=false,offline=false,job,alive
 let activeField,found=[],index=-1,debounce,suggest,net,via=null
 const map=createMap((key,p)=>{edit();setPlace(key,p)})
-const ready=Promise.all(['network','steps'].map(k=>fetch('./'+k+'.json').then(r=>r.json()).catch(()=>null))).then(([s,t])=>{
+let venues=[]
+const ready=Promise.all(['network','steps','venues'].map(k=>fetch('./'+k+'.json').then(r=>r.json()).catch(()=>null))).then(([s,t,v])=>{
  net=initNetwork(s||{stations:{},date:'unavailable'},t||[])
  net.partial=!s||!t
+ venues=(v||[]).map(([name,lat,lon,sub])=>loc(name,lat,lon,sub))
+ if(['from','to'].includes(document.activeElement?.id)&&index<0)suggestions(document.activeElement.id)
 })
 const loc=(name,lat,lon,sub='London landmark')=>({name,coords:[lat,lon],sub})
 const landmarks=[
+ // Prefer TfL's entrance point to the building centroid.
  loc('London Eye',51.50332,-.11957),loc('Natural History Museum',51.49636,-.17619),loc('Science Museum',51.49765,-.17433),
  loc('British Museum',51.51804,-.12621),loc('London Transport Museum',51.5117,-.12166),loc('London Zoo',51.53565,-.1534),
  loc('Tate Modern',51.50777,-.09892),loc('Tate Britain',51.491,-.1276),loc('National Gallery',51.50865,-.1282),
@@ -36,7 +40,8 @@ const landmarks=[
  loc('St Paul’s Cathedral',51.5138,-.0993),loc('Trafalgar Square',51.508,-.12815),loc('Covent Garden Market',51.5121,-.1227),
  loc('Kew Gardens · Victoria Gate',51.47818,-.2935),loc('Cutty Sark',51.4828,-.0095),
  loc('The O2',51.50236,.0041),loc('National Maritime Museum',51.48113,-.0054),loc('SEA LIFE London Aquarium',51.50196,-.1195),
- loc('King’s Cross Square',51.5307,-.1232),loc('Granary Square',51.53585,-.1252),loc('Paddington Bear Experience',51.5016,-.1188)
+ loc('King’s Cross Square',51.5307,-.1232),loc('Granary Square',51.53585,-.1252),loc('Paddington Bear Experience',51.5016,-.1188),
+ loc('Peacock Theatre',51.514366,-.117566,'Theatre · Portugal Street · WC2A 2HT')
 ]
 const examples=[
  [landmarks.find(x=>x.name==='King’s Cross Square'),landmarks[0],'wheel'],
@@ -61,7 +66,11 @@ function closeMatches(){
 }
 function matches(key,items,extra=false){
  activeField=key
- found=items.filter((x,i,arr)=>x.name&&arr.findIndex(y=>norm(y.name)===norm(x.name))===i).slice(0,9)
+ found=[]
+ for(const x of items){
+   if(x.name&&!found.some(y=>norm(y.name)===norm(x.name) && (!y.coords||!x.coords||Math.hypot(y.coords[0]-x.coords[0],y.coords[1]-x.coords[1])<.003)))found.push(x)
+   if(found.length===9)break
+ }
  index=-1
  const options=found.map((p,i)=>`<button type="button" tabindex="-1" role="option" aria-selected="false" id="match-${i}" data-num="${i}">${icon(p.id?'train':'pin')}<span>${esc(p.name)}<small>${esc(p.sub||'London')}</small></span></button>`).join('')
  $('matches').innerHTML=options+(extra?`<button type="button" tabindex="-1" role="option" data-num="-1">${icon('pin')}Use as address or postcode</button>`:'')
@@ -84,7 +93,12 @@ function suggestions(key){
    return
  }
  const stations=Object.entries(net?.stations||{}).map(([id,v])=>({name:v.name,id,coords:v.coords,sub:'Station · '+v.name}))
- const local=[...landmarks,...stations].filter(p=>norm(p.name).includes(needle)).sort((a,b)=>norm(a.name).indexOf(needle)-norm(b.name).indexOf(needle)||a.name.length-b.name.length)
+ if(postcode.test(term)){
+   const code=needle.toUpperCase()
+   matches(key,[{name:code.slice(0,-3)+' '+code.slice(-3),sub:'Postcode · Look up with TfL'}])
+   return
+ }
+ const local=[...landmarks,...stations,...(needle.length>=2?venues:[])].filter(p=>norm(p.name).includes(needle)).sort((a,b)=>norm(a.name).indexOf(needle)-norm(b.name).indexOf(needle)||a.name.length-b.name.length)
  matches(key,local,true)
  if(needle.length<3)return
  suggest=new AbortController()
@@ -186,7 +200,7 @@ $('settings').onclick=()=>{
  ${num('maxTransfer','Longest change','Minutes. Zero means no limit.',0,120)}
  ${num('maxUp','Steps up','Optional lower threshold than the main limit.')}
  ${num('maxDown','Steps down','Optional lower threshold than the main limit.')}</details>
- <p class="footnote">Each uncounted flight adds ${prefs.buggy?'3':'2'} minutes. Missing data can still hide steps. <a target="_blank" rel="noopener" href="https://tfl.gov.uk/help-with-travel/accessible-and-step-free-travel/getting-around-with-your-buggy">TfL buggy advice</a></p>
+ <p class="footnote">Station times include a stair allowance. Uncounted flights add 1–${prefs.buggy?'3':'2'} minutes each depending on the allowance already included. Missing data can still hide steps. <a target="_blank" rel="noopener" href="https://tfl.gov.uk/help-with-travel/accessible-and-step-free-travel/getting-around-with-your-buggy">TfL buggy advice</a></p>
  <button class="cta">Apply preferences</button><button type="button" id="reset">Reset to defaults</button></form>`)
  $('prefs').onsubmit=e=>{
    e.preventDefault()
@@ -215,10 +229,11 @@ $('chooseModes').onclick=()=>{
 $('about').onclick=()=>{
  dialog('About Little Legs',`<p>London journeys for small feet and busy hands. We compare TfL alternatives and favour easier changes within your chosen time window.</p>
  <h3>How to read a route</h3><p>The time beside a route runs from leaving your starting point to reaching your destination. The comparison also accounts for waiting before departure, or spare time before an arrival deadline. We aim for your chosen connection margin, with at least four minutes when changing onto rail outside TfL, a coach or a boat if the margin is on.</p>
- <p>Walking and access estimates include station transfers and extra time for stairs. Step counts are incomplete. Unknown flights add three minutes each with a buggy and two minutes without one. Longer known flights add a minute on top of the stair time. These are estimates. Lifts, bus space and connections are never guaranteed.</p>
+ <p>Outdoor walks use your chosen pace, including time for crossings. Station times include extra time for stairs. If the station allowance already covers a flight, we add a smaller handling allowance. Otherwise uncounted flights add three minutes each with a buggy and two minutes without one. Lifts, bus space and connections are never guaranteed.</p>
+ <p>For normal southbound entry at Camden Town and westbound Piccadilly exit at Holborn, we estimate station time separately from the street walk. These estimates assume no queue. Approximate step counts use the <a href="https://londondrum.com/transport/train-journey.php?from=camden-town&amp;to=holborn" target="_blank" rel="noopener">London Drum station guide</a> and <a href="https://www.openstreetmap.org/way/431299974" target="_blank" rel="noopener">OpenStreetMap</a>. Follow station signs and allow more time at busy periods.</p>
  <p>Use a lift where available. Take care on escalators and check the gap before boarding. Follow local signs and staff advice. <a href="https://tfl.gov.uk/help-with-travel/accessible-and-step-free-travel/getting-around-with-your-buggy" target="_blank" rel="noopener">TfL buggy advice</a></p>
  <h3>Data &amp; coverage</h3><p>Journey times, predictions where available, disruptions and station access come from <a href="https://tfl.gov.uk/plan-a-journey/" target="_blank" rel="noopener">TfL</a>. Scheduled trips use timetable information. Current lift reports cannot predict future outages. Platform and lift paths use TfL’s ${esc(net?.date||'')} station data. Only some platforms have individual identifiers.</p>
- <p>Central London outdoor stairs use a <a href="./steps.json">local extract</a> of © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> under ODbL, 31 Dec 2026. Mapped steps may be incomplete or beside your path. The <a href="https://stepfreerail.com/stations/CoventGarden.shtml" target="_blank" rel="noopener">Covent Garden lift route</a> includes 19 steps. Counts inside most stations are unknown. This is not a certified step-free planner.</p>
+ <p>Central London <a href="./steps.json">outdoor stairs</a> and <a href="./venues.json">place suggestions</a> use extracts from © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> under ODbL, 31 Dec 2026. Place pins may mark the centre of a venue. Mapped steps may be incomplete or beside your path. The <a href="https://stepfreerail.com/stations/CoventGarden.shtml" target="_blank" rel="noopener">Covent Garden lift route</a> includes 19 steps. Counts inside most stations are unknown. This is not a certified step-free planner.</p>
  <p>Coaches, river services and cable car trips may require separate fares or booking. Check operator rules for folding a buggy.</p>
  <h3>Privacy &amp; offline use</h3><p>Search terms and journey points go to TfL. The map requests tiles from OpenStreetMap. Location is requested only when you choose it. Preferences, saved trips and offline directions stay in this browser. Save a route before losing signal and refresh when back online.</p>
  <p><a href="https://www.openstreetmap.org/fixthemap" target="_blank" rel="noopener">Report a map issue</a> · <a href="../">Tuncay Tekle</a></p>
@@ -277,6 +292,8 @@ function parsePlace(key){
  if(places[key]?.name===name)return places[key]
  const exact=[...landmarks,...Object.entries(net.stations).map(([id,s])=>({id,name:s.name,coords:s.coords}))].find(v=>norm(v.name)===norm(name))
  if(exact)return exact
+ const matched=venues.filter(v=>norm(v.name)===norm(name))
+ if(matched.length===1)return matched[0]
  if(/^51\.\d+,\s*-?0?\.\d+$/.test(name))return {name,coords:name.split(',').map(Number)}
  return {name}
 }

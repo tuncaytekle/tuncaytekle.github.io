@@ -98,3 +98,62 @@ test('London times span midnight and British Summer Time',()=>{
  assert.equal(minute('2027-07-03T12:00'),Date.parse('2027-07-03T11:00Z')/60000)
  assert.ok(Number.isNaN(minute('2027-03-28T01:30')))
 })
+
+import {interchanges} from '../tfl.js'
+import {rideKey} from '../routing.js'
+const cam=n=>'9400ZZLUCTN'+n
+const viaKx=at({...ride('northern',cam(3),'9400ZZLUKSX5'),interChangePosition:'AFTER',interChangeDuration:3,obstacles:[{type:'ESCALATOR',position:'AFTER'}]},15,20)
+const pic=(d,term)=>at({...ride('piccadilly','9400ZZLUKSX7','9400ZZLUHBN4'),
+  path:{stopPoints:[{id:'940GZZLURSQ'},{id:'940GZZLUHBN'}]},
+  routeOptions:[{lineIdentifier:{id:'piccadilly'},directions:[term],direction:'Inbound'}]},d,d+4)
+const outside=(distance,duration,steps=[{}])=>({mode:{id:'walking'},duration,distance,instruction:{steps}})
+const inside=(a,b,duration,distance=0)=>({...outside(distance,duration,[]),departurePoint:{...pt(a),icsCode:'123'},arrivalPoint:{...pt(b),icsCode:'123'}})
+const entry=[outside(595,14),inside('entrance',cam(3),13,8)]
+const exit=[inside('9400ZZLUHBN4','gate',4),outside(570,16,[
+  {streetName:'Westbound Platform 3',distance:11,travelTime:8},{distance:141,travelTime:310},{streetName:'Kingsway',distance:418,travelTime:420}
+])]
+const kx=(d,term)=>journey([...entry,viaKx,pic(d,term),...exit])
+test('Camden southbound and Holborn westbound use separate station and street estimates, counting platform paths once',()=>{
+ const data=[kx(23,'Heathrow'),kx(26,'Rayners Lane')]
+ const j=rank(net,data,query).list[0]
+ assert.deepEqual(j.paths.map(x=>x.minutes),[13,3,11])
+ assert.deepEqual(j.paths.map(x=>x.minsOut),[10,0,7])
+ assert.equal(j.changes[0].spare,3)
+ assert.equal(j.end-j.start,39)
+ assert.equal(j.tight.minutes,36)
+ assert.equal(j.tight.spare,0)
+ assert.equal(j.seq[1].leg.routeOptions[0].directions[0],'Rayners Lane')
+ assert.equal(rank(net,data,{...query,prefs:{...defaults,strict:true}}).list.length,0)
+ assert.equal(rank(net,data,{...query,prefs:{...defaults,escalators:false}}).list.length,0)
+ const slow=rank(net,[kx(23,'Heathrow'),journey([...entry,at(viaKx,22,27),pic(34,'Heathrow'),...exit])],{...query,prefs:{...defaults,walking:true}}).list[0]
+ assert.ok(slow.paths[0].minutes>13&&slow.paths[2].minutes>11)
+ assert.equal(slow.seq[0].arr-slow.seq[0].dep,5)
+})
+test('Only normal entry uses the Camden estimate, never a northbound platform, interchange or disruption',()=>{
+ assert.equal(access(null,viaKx).stationBase,2)
+ assert.equal(access(null,{...viaKx,isDisrupted:true}).stationBase,0)
+ assert.equal(access(null,ride('northern',cam(1),'y')).stationBase,0)
+ assert.equal(access(ride('northern','x',cam(4)),viaKx).stationBase,0)
+ assert.equal(access(ride('piccadilly','x','9400ZZLUHBN3'),null).stationBase,0)
+})
+test('Charing Cross counts a zero-second station connector once and retains the two stair warnings',()=>{
+ const ch=at(ride('northern',cam(3),'9400ZZLUCHX5'),19,28)
+ const out={...inside('9400ZZLUCHX5','gate',6,77),interChangeDuration:6,obstacles:[{type:'STAIRS'},{type:'ESCALATOR'},{type:'STAIRS'}]}
+ const street=outside(1027,14,[{streetName:'leave Underground Northern: step 0 cm',travelTime:0,distance:134},{streetName:'Strand',distance:893}])
+ const j=rank(net,[journey([...entry,ch,out,street])],query).list[0]
+ assert.equal(j.paths.at(-1).metresOut,893)
+ assert.equal(j.paths.at(-1).stairTime,2)
+ assert.ok(j.paths.at(-1).unknown)
+ assert.equal(j.end-j.start,45)
+})
+test('Different Tube termini are interchangeable only across the same served section',()=>{
+ assert.equal(rideKey(pic(23,'A')),rideKey(pic(26,'B')))
+ assert.notEqual(rideKey(pic(23,'A')),rideKey({...pic(26,'B'),path:{stopPoints:[{id:'940GZZLUHBN'}]}}))
+})
+test('TfL-resolved addresses trigger relevant interchanges, respecting mode filters',()=>{
+ const q={...query,from:{name:'Start'},to:{name:'End'}}
+ const legs=[{departurePoint:{lat:51.5393,lon:-.1425},arrivalPoint:{lat:51.5174,lon:-.12}}]
+ assert.ok(interchanges(net,q,legs).some(a=>a.via==='940GZZLUKSX'))
+ assert.deepEqual(interchanges(net,{...q,prefs:{...defaults,modes:['bus']}},legs),[])
+ assert.ok(read('venues').some(([name,,,addr])=>name==='Peacock Theatre'&&addr.includes('Portugal Street')))
+})
