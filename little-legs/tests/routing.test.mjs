@@ -1,0 +1,100 @@
+// Run with node --test little-legs/tests/*.mjs. No network or real trip history required.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {readFileSync} from 'node:fs'
+import {initNetwork,findPath,checkAccess,streetSteps,geometry} from '../access.js'
+import {defaults,minute,stamp,rank} from '../routing.js'
+import {card} from '../ui.js'
+const read=name=>JSON.parse(readFileSync(new URL('../'+name+'.json',import.meta.url)))
+const net=initNetwork(read('network'),read('steps'))
+const pt=(individualStopId,commonName='Euston')=>({individualStopId,commonName,naptanId:individualStopId.slice(0,-1).replace('9400','940G')})
+const ride=(id,a,b,mode='tube')=>({mode:{id:mode},routeOptions:[{name:id,lineIdentifier:{id}}],departurePoint:pt(a),arrivalPoint:pt(b)})
+const eu=n=>'9400ZZLUEUS'+n
+const ox=n=>'9400ZZLUOXC'+n
+const g=n=>'9400ZZLUGPK'+n
+const w=n=>'9400ZZLUWLO'+n
+const access=(a,b,p={},out=[])=>checkAccess(net,a,b,[],{},out,{...defaults,...p})
+const south=ride('northern','9400ZZLUWOP2',eu(3)), vic=ride('victoria',eu(6),g(5))
+test('Euston Northern via Bank to Victoria is level, but Charing Cross is a different platform',()=>{
+ const good=access(south,vic)
+ assert.equal(good.cross,true)
+ assert.equal(good.platforms,'Platforms 6 → 5')
+ assert.match(good.branchLabel,/Bank/)
+ const other=access({...south,arrivalPoint:pt(eu(5)),obstacles:[{type:'STAIRS'},{type:'ESCALATOR'}]},vic)
+ assert.equal(other.cross,false)
+ assert.equal(other.stairTime,3)
+ assert.equal(other.excluded.length,0)
+ assert.match(other.branchLabel,/Charing Cross/)
+ assert.ok(access(ride('victoria',g(1),eu(1)),ride('northern',eu(2),'x')).cross)
+ assert.equal(access(ride('victoria',g(1),eu(1)),ride('northern',eu(3),'x')).cross,false)
+ assert.equal(access(null,vic).cross,false)
+})
+test('The correct Oxford Circus pair is level. Waterloo southbound is a warning only, even in strict mode',()=>{
+ const a=ride('victoria',eu(6),ox(6)),b=ride('bakerloo',ox(3),w(2))
+ assert.ok(access(a,b).cross)
+ assert.ok(!access(a,ride('bakerloo',ox(4),'x')).cross)
+ const x=checkAccess(net,b,null,[],{safe:true},[],{...defaults,strict:true})
+ assert.ok(x.warnings.some(s=>s.includes('Large gap')))
+ assert.deepEqual(x.excluded,[])
+ assert.ok(!access(ride('bakerloo',ox(4),w(1)),null).waterloo)
+ assert.ok(!access(ride('jubilee',g(3),w(4)),null).waterloo)
+})
+test('Covent Garden lift path has a soft 19-step warning, with strict opt-in and directional limits',()=>{
+ const l=ride('piccadilly','9400ZZLUCGN2','x')
+ const x=access(null,l)
+ assert.equal(x.count,19);assert.ok(x.stairTime>0);assert.equal(x.excluded.length,0)
+ assert.ok(access(null,l,{strict:true}).excluded.length)
+ assert.ok(!access(null,l,{strict:true,maxSteps:19}).excluded.length)
+ assert.ok(access(null,l,{strict:true,maxSteps:19,maxDown:3}).excluded.length)
+})
+test('Green Park uses a long two-lift path. Outage removes that path, not the escalator route',()=>{
+ const s=net.stations['940GZZLUGPK'], from=s.platforms[g(5)][0][0],to=s.platforms[g(3)][0][0]
+ assert.equal(findPath(s,from,to).filter(e=>e.kind).length,2)
+ const alert={naptanCode:'940GZZLUGPK',outageStartArea:'LoCon',outageEndArea:'JUB',message:'Lift out'}
+ const j=ride('jubilee',g(3),w(4))
+ assert.equal(access(vic,j).distance,380)
+ assert.ok(access(vic,j,{},[alert]).excluded.length)
+ assert.deepEqual(access({...vic,obstacles:[{type:'ESCALATOR',position:'AFTER'}]},j,{},[alert]).excluded,[])
+})
+test('Same-stop transfer requires matching the pole, not just the station',()=>{
+ const b=ride('63','490000129D','490000080B','bus')
+ assert.ok(access(b,ride('341','490000080B','x','bus')).same)
+ assert.ok(!access(b,ride('341','490000080A','x','bus')).same)
+ assert.ok(!access(ride('63','a','','bus'),ride('341','','b','bus')).same)
+})
+test('Mapped stairs use both endpoints, count flights together and ignore a nearby parallel walk',()=>{
+ const a=[51.505,-.12],b=[51.50505,-.12],c=[51.5051,-.12]
+ const steps=[[...a,...b,3,1,1],[...b,...c,3,1,2]]
+ assert.equal(streetSteps([a,b,c],steps).length,2)
+ assert.equal(streetSteps([a,b,c].map(([x,y])=>[x,y+.0001]),steps).length,0)
+ const w={instruction:{steps:[{}]},path:{lineString:JSON.stringify([a,b,c])}}
+ const inspect=ways=>checkAccess({...net,steps:ways},null,null,[w],{},[],{...defaults,strict:true})
+ assert.equal(inspect([[...a,...b,5,1,3]]).excluded.length,0)
+ assert.equal(inspect(steps).excluded.length,1)
+ assert.deepEqual(geometry({path:{lineString:'[[51.5,-0.1],[71,-131.7]]'}}),[])
+})
+const iso=m=>stamp(minute('2027-01-06T12:00')+m)
+const at=(l,d,a)=>({...l,departureTime:iso(d),arrivalTime:iso(a)})
+const journey=legs=>({journey:{legs},safe:true})
+const first=at({...south,interChangePosition:'AFTER',interChangeDuration:'3'},10,20)
+const timed=b=>journey([first,at(vic,b,b+5)])
+const query={prefs:defaults,at:minute(iso(0)),lifts:[]}
+test('Next feasible departure replaces an impossible connection, no invented next service',()=>{
+ assert.equal(rank(net,[timed(23)],query).list.length,0)
+ const result=rank(net,[timed(23),timed(26)],query).list[0]
+ assert.equal(result.seq[1].dep,minute(iso(26)))
+ assert.equal(result.changes[0].spare,3)
+ assert.ok(card(result,0,{...query,from:{name:'A'},to:{name:'B'}},result.elapsed,true,false).includes('Platforms 6 → 5'))
+ assert.equal(rank(net,[timed(26)],{...query,arrive:true,at:minute(iso(30))}).list.length,0)
+ assert.equal(rank(net,[timed(26)],{...query,arrive:true,at:minute(iso(50))}).list.length,1)
+})
+test('Child pace adds real walking time without slowing rides',()=>{
+ const walk=journey([{mode:{id:'walking'},duration:3,distance:250,instruction:{steps:[{}]}}])
+ assert.equal(rank(net,[walk],query).list[0].elapsed,5)
+ assert.equal(rank(net,[walk],{...query,prefs:{...defaults,walking:true}}).list[0].elapsed,7)
+})
+test('London times span midnight and British Summer Time',()=>{
+ assert.equal(stamp(minute('2027-07-03T23:56')+10),'2027-07-04T00:06')
+ assert.equal(minute('2027-07-03T12:00'),Date.parse('2027-07-03T11:00Z')/60000)
+ assert.ok(Number.isNaN(minute('2027-03-28T01:30')))
+})

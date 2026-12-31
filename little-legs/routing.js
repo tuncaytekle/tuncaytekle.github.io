@@ -1,0 +1,176 @@
+import {point,metres,stopName,stopId,mode,line,isBus,isRail,checkAccess,geometry,platform} from './access.js'
+
+export const defaults={buggy:true,walking:false,escalators:true,maxSteps:5,maxUp:99,maxDown:99,strict:false,pace:3.6,kidPace:2.4,spare:2,detour:8,maxWalk:0,maxTransfer:0,noLifts:[],extra:{},modes:[]}
+export const speed=p=>p.walking?Math.min(p.kidPace,p.buggy?p.pace:5):p.buggy?p.pace:4.8
+const london=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
+export function stamp(min){
+ const parts=Object.fromEntries(london.formatToParts(new Date(min*60000)).map(p=>[p.type,p.value]))
+ return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`
+}
+export const now=()=>Math.floor(Date.now()/60000)
+export function minute(time){
+ if(!time)return NaN
+ if(/(Z|[+-]\d\d:\d\d)$/.test(time))return Math.floor(Date.parse(time)/60000)
+ const wall=time.slice(0,16), t=Date.parse(wall+'Z')/60000
+ if(!Number.isFinite(t))return NaN
+ return stamp(t)===wall?t:stamp(t-60)===wall?t-60:NaN
+}
+export const clock=t=>Number.isFinite(t)?stamp(t).slice(11,16):'—'
+export const duration=m=>m>=60?Math.floor(m/60)+' h'+(m%60?' '+m%60+' min':''):m+' min'
+export const dist=m=>m>=1000?(m/1000).toFixed(1)+' km':m+' m'
+export const walkMode=l=>['walking','transfer','interchange-secure','interchange-keep-sitting'].includes(mode(l))
+export const service=l=>l?.routeOptions?.[0]?.name || l?.mode?.name || mode(l)
+export const dir=l=>l?.routeOptions?.[0]?.directions?.[0]||''
+export const rideKey=l=>[mode(l),line(l),stopId(l.departurePoint),stopId(l.arrivalPoint),l.routeOptions?.[0]?.direction,dir(l)].join('|')
+const unique=a=>[...new Set(a)]
+const sum=(a,f)=>a.reduce((v,k)=>v+f(k),0)
+export function split(legs){
+ const rides=[],walks=[[]]
+ for(const l of legs){
+   if(walkMode(l))walks.at(-1).push(l)
+   else {rides.push(l);walks.push([])}
+ }
+ return {rides,walks}
+}
+function movement(net,legs,prev,next,source,q){
+ const p=q.prefs, rate=speed(p)*1000/60
+ const x=checkAccess(net,prev,next,legs,source,q.lifts,p)
+ const first=!prev,last=!next, change=!first&&!last
+ const transit=isRail(prev)||isRail(next)
+ const prior=prev?.interChangePosition==='AFTER'?+prev.interChangeDuration||0:0
+ const upcoming=next?.interChangePosition==='BEFORE'?+next.interChangeDuration||0:0
+ const internal=legs.filter(l=>!l.instruction?.steps?.length && (l.interChangeDuration || (transit && (!l.distance||l.distance<180) && l.departurePoint?.icsCode && l.departurePoint.icsCode===l.arrivalPoint?.icsCode)))
+ const outdoor=legs.filter(l=>!internal.includes(l))
+ let metresOut=0,minsOut=0,bad=false
+ for(const w of outdoor){
+   const straight=metres(point(w.departurePoint),point(w.arrivalPoint))
+   const invalid=(straight>100 && straight>1.12*(w.distance||0))||(w.path?.lineString && !geometry(w).length && straight>60)
+   const m=invalid?Math.max(Math.ceil(straight*1.3),w.distance||0):Math.round(w.distance||0)
+   bad||=!!invalid
+   metresOut+=m
+   // TfL may include waiting for the first departure in the duration of the first walk.
+   const walkSeconds=w.instruction?.steps?.at(-1)?.cumulativeTravelTime
+   const floor=first&&next&&walkSeconds?Math.min(w.duration,Math.ceil(walkSeconds/60)):w.duration
+   minsOut+=Math.max(m?Math.ceil(m/rate):0,floor||0)
+ }
+ if(bad)x.warnings.push('Walking distance uncertain. Allow extra time and check the map.')
+ const implicit=change&&!legs.length&&!x.same&&!transit
+ const straight=implicit?metres(point(prev.arrivalPoint),point(next.departurePoint)):0
+ if(implicit&&straight>0){
+   metresOut=Math.ceil(straight*1.25)
+   minsOut=Math.ceil(metresOut/rate)+(straight>50?1:0)
+   x.info.push('Estimated walk between stops. Check the crossing.')
+ }
+ const pathMin=sum(internal,l=>Math.max(+l.interChangeDuration||0,l.duration||0))
+ const overhead=Math.max(prior,upcoming)
+ const pathDist=Math.max(x.distance,sum(internal,l=>l.distance||0))
+ let inside=Math.max(pathMin,Math.ceil(pathDist/rate))
+ if(!outdoor.length&&!implicit)inside=Math.max(inside,overhead)
+ if(x.cross)inside=Math.max(1,inside)
+ else if(!x.same && (inside || transit)){
+   if(!inside&&!outdoor.length)inside=change?4:3
+   // Adjust only the approximate walking portion, keeping TfL's allowance as a floor.
+   if(p.walking && inside>2)inside=Math.max(inside+Math.ceil((inside-2)*Math.max(0,3/speed(p)-1)),Math.ceil(pathDist/rate)+x.lifts)
+   if(x.lifts)inside+=1
+ }
+ const moving=Math.max(minsOut+inside,overhead,x.same?1:0)
+ const custom=change?p.extra?.[x.key]||0:0
+ const minutes=moving+x.stairTime+custom
+ if(change&&p.maxTransfer>0&&minutes>p.maxTransfer)x.excluded.push('Change over '+p.maxTransfer+' min at '+x.stationLabel)
+ if(p.maxWalk>0&&moving>p.maxWalk)x.excluded.push('Walk or station access over '+p.maxWalk+' min')
+ if(x.stairTime)x.info.push('Includes '+x.stairTime+' extra min for stairs.')
+ if(custom)x.info.push('Includes your '+custom+' extra min for this change.')
+ if(x.distance)x.info.push(dist(x.distance)+' on the mapped step-free interchange.')
+ const minSpare=change?Math.max(p.spare,['national-rail','river-bus','coach'].includes(mode(next))&&p.spare?4:0):0
+ return {...x,legs,change,first,last,metres:metresOut+pathDist,minutes,minSpare,inside,bad}
+}
+function timed(l,net){
+ return {leg:l,dep:minute(l.departureTime),arr:minute(l.arrivalTime),key:rideKey(l),
+   from:platform(net,l,'departure'),to:platform(net,l,'arrival')}
+}
+function matchRide(pool,pattern,limit,reverse){
+ const arr=pool.get(rideKey(pattern))||[]
+ if(reverse)return arr.filter(x=>x.arr<=limit).sort((a,b)=>b.dep-a.dep)[0]
+ return arr.find(x=>x.dep>=limit)
+}
+function result(net,src,q,pool){
+ const {rides,walks}=split(src.journey.legs)
+ const paths=walks.map((w,i)=>movement(net,w,rides[i-1],rides[i],src,q))
+ const seq=[],n=rides.length
+ const warnings=paths.flatMap(w=>w.warnings),excluded=paths.flatMap(w=>w.excluded)
+ let cursor=q.at
+ // Only join departures actually returned for the same boarding point, alighting point,
+ // service and direction. There is no extrapolation across a last train.
+ for(let k=0;k<n;k++){
+   const i=q.arrive?n-1-k:k,path=paths[q.arrive?i+1:i]
+   const needed=path.minutes+path.minSpare
+   const limit=cursor+(q.arrive?-needed:needed)
+   const ride=matchRide(pool,rides[i],limit,q.arrive)
+   if(!ride)return {pending:true,src,limit,at:i,excluded}
+   seq[i]=ride
+   cursor=q.arrive?ride.dep:ride.arr
+ }
+ const start=n?seq[0].dep-paths[0].minutes:q.at-(q.arrive?paths[0].minutes:0)
+ const end=n?seq.at(-1).arr+paths[n].minutes:start+paths[0].minutes
+ if((!q.arrive&&start<q.at)||(q.arrive&&end>q.at)||end<=start)return null
+ const info=[]
+ for(const leg of [...seq.map(r=>r.leg),...walks.flat()]){
+   for(const alert of [...(leg.disruptions||[]),...(leg.plannedWorks||[])]){
+     const msg=(alert.description||alert.summary||'').trim()
+     if(!msg)continue
+     if(/WATERLOO STATION.+curved platform/i.test(msg) && (paths.some(p=>p.waterloo)||!seq.some(r=>line(r.leg)==='bakerloo' && [r.leg.departurePoint,r.leg.arrivalPoint].some(p=>p.naptanId==='940GZZLUWLO'&&p.individualStopId!=='9400ZZLUWLO1'))))continue
+     if(/EUSTON UNDERGROUND STATION.*National Rail/i.test(msg) && !seq.some(r=>['national-rail','overground'].includes(mode(r.leg))))continue
+     if(isBus(leg)&&/no step free access|lift out of service/i.test(msg))continue
+     if(/station (?:is )?closed\b|no service (?:on (?:the|this) line|at any time)/i.test(msg)&&alert.type==='stopClosed')excluded.push(msg)
+     else if(/(?:no (?:up|down) escalator|escalator.*out of (?:use|service)|lift.*out of (?:use|service)|station is closed)/i.test(msg))warnings.push(msg)
+     else info.push(msg)
+   }
+
+ }
+ paths.forEach((path,i)=>{
+   path.begin=i?seq[i-1].arr:start
+   path.finish=path.begin+path.minutes
+   path.spare=i<n?seq[i].dep-path.finish:0
+ })
+ const changes=paths.filter(w=>w.change)
+ const totalWalk=sum(paths,w=>w.minutes)
+ const longest=Math.max(...paths.map(w=>w.minutes))
+ const metresWalk=sum(paths,w=>w.metres)
+ const elapsed=q.arrive?q.at-start:end-q.at
+ const effort=sum(paths,w=>w.minutes*.45+(w.change?(w.cross||w.same?0.5:3):0)+
+   (w.unknown||w.above?(q.prefs.buggy?7:4):0)+(w.unverified?3:0)+(w.waterloo&&q.prefs.buggy?5:0)+(w.bad?8:0)+
+   (q.prefs.buggy?w.escalators*.8:0)+w.count*.08+(w.change&&w.spare<3?1:0))+longest*.3
+ const signature=rides.map(l=>[line(l),stopId(l.departurePoint),stopId(l.arrivalPoint)].join(':')).join('/')||'walk'
+ return {start,end,elapsed,seq,paths,changes,totalWalk,metresWalk,longest,effort,signature,
+  warnings:unique(warnings),excluded:unique(excluded),info:unique(info),source:src.safe?'TfL stairs avoided':'TfL standard',safe:src.safe}
+}
+export function rank(net,sources,q){
+ const pool=new Map()
+ for(const {journey} of sources)for(const l of journey.legs){
+   if(walkMode(l))continue
+   const r=timed(l,net)
+   if(!Number.isFinite(r.dep+r.arr)||r.dep>r.arr||r.dep<q.liveFloor)continue
+   if(!pool.has(r.key))pool.set(r.key,[])
+   const arr=pool.get(r.key)
+   if(!arr.some(x=>x.dep===r.dep&&x.arr===r.arr))arr.push(r)
+ }
+ for(const a of pool.values())a.sort((a,b)=>a.dep-b.dep || a.arr-b.arr)
+ const all=sources.map(s=>result(net,s,q,pool)).filter(Boolean)
+ const pending=all.filter(j=>j.pending&&!j.excluded.length)
+ const excluded=unique(all.flatMap(j=>j.excluded))
+ const good=all.filter(j=>!j.pending&&!j.excluded.length).sort((a,b)=>a.elapsed-b.elapsed)
+ const cutoff=(good[0]?.elapsed||0)+q.prefs.detour
+ good.sort((a,b)=>{
+   if(a.elapsed<=cutoff&&b.elapsed<=cutoff)return a.effort-b.effort||a.elapsed-b.elapsed||+b.safe-+a.safe
+   return a.elapsed-b.elapsed||a.effort-b.effort
+ })
+ const list=good.filter((a,i)=>good.findIndex(b=>b.signature===a.signature)===i)
+ // Preserve the actual fastest option even if a slower lift entrance uses the same trains.
+ const quickest=good.reduce((a,b)=>!a||a.elapsed>b.elapsed?b:a,null)
+ if(quickest && quickest.elapsed<list[0].elapsed){
+   const i=list.indexOf(quickest)
+   if(i>0)list.splice(i,1)
+   list.splice(1,0,quickest)
+ }
+ return {list,excluded,pending}
+}

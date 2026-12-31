@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#093d3c">
+<meta name="description" content="Plan London journeys with a buggy or a child walking. Compare changes, lifts, escalators, stairs and walking time.">
+<title>Little Legs · London journey planner</title>
+<link rel="canonical" href="https://www.tuncaytekle.com/little-legs/">
+<link rel="manifest" href="./manifest.webmanifest">
+<link rel="icon" href="./icon.svg">
+<link rel="apple-touch-icon" href="./icon-192.png">
+<link rel="stylesheet" href="./vendor/leaflet.css">
+<link rel="stylesheet" href="./styles.css">
+<script defer src="./vendor/leaflet.js"></script>
+<script type="module" src="./app.js"></script>
+</head>
+<body>
+<div id="shell">
+<main id="main">
+<header>
+  <div class="bar"><button id="home" aria-label="Little Legs, new journey"><img src="./icon.svg" alt="" width="36" height="36">Little Legs</button>
+  <button class="glass" id="showMap"><i data-icon="map"></i>Map</button>
+  <button class="glass" id="about"><i data-icon="info"></i>About</button></div>
+  <div id="intro"><div class="eyebrow">LONDON JOURNEY PLANNER</div><h1>Where to?</h1></div>
+  <div id="trip" hidden><button id="edit"><i data-icon="back"></i><span><small id="origin"></small><strong id="dest"></strong></span></button></div>
+  <svg class="sky" viewBox="0 0 180 107" fill="none" aria-hidden="true">
+<circle cx="141" cy="36" r="23" fill="var(--sun)"/>
+<path d="M1 104h5V85h7v6h8V76h6v-9h4v9h5v11h5V72h8v-8h4v8h8v16h13V75h7v-7h5v7h9v13h12V69h15v12h12v-7h11v16h7V71h13v8h15v28H0Z" fill="#27625b"/>
+<g stroke="#c8edca" stroke-width="1.6" stroke-linejoin="round">
+<path d="M120 99V52h2V41l5-15 5 15v11h2v47zm7-73v-6m-7 32h14m-14 16h14m-14 4h14m-14-24h14" fill="#134743"/><circle cx="127" cy="60" r="4.7" fill="#ffdb99" stroke="none"/><path d="M127 56v4l2.5 1.5" stroke="#093d3c" stroke-width="1"/>
+<path d="M134 81h37v-8h4v8h5v19h-46Z" fill="#124743"/><path d="M140 88v7m6-7v7m6-7v7m6-7v7m6-7v7m6-7v7M0 100h180"/>
+</g>
+<g transform="translate(63 54)" stroke="#dcf8ce">
+<circle r="37" stroke-width="1.8"/><circle r="34" stroke-width="1"/>
+<path d="M0-34v68M-34 0h68M-24-24l48 48M-24 24l48-48M-13-31l26 62M-13 31l26-62M-31-13l62 26M-31 13l62-26" opacity=".67" stroke-width=".9"/>
+<circle r="38.5" stroke-width="5.4" stroke-dasharray="1 14.12" stroke-linecap="round" stroke="var(--lime)"/>
+<path d="M-15 45 0 0l15 45" stroke-width="3.5"/><circle r="4" fill="var(--sun)"/>
+</g>
+<path d="M8 105h64m13 0h67m10 0h18" stroke="#60ae98" stroke-width="2"/>
+</svg>
+</header>
+<div id="content">
+<form id="planner">
+  <div class="places">
+  <div class="place" id="fromRow"><i class="loc-dot"></i><label for="from">From</label><input id="from" autocomplete="off" placeholder="Station, place or postcode" autocorrect="off" spellcheck="false" required maxlength="110" role="combobox" aria-autocomplete="list" aria-controls="matches" aria-expanded="false"><button type="button" id="locate" aria-label="Use my current location" title="Use my current location"><i data-icon="gps"></i></button></div>
+  <button type="button" id="swap" aria-label="Swap start and destination"><i data-icon="swap"></i></button>
+  <div class="place" id="toRow"><i class="loc-end"></i><label for="to">To</label><input id="to" autocomplete="off" placeholder="Your destination" autocorrect="off" spellcheck="false" required maxlength="110" role="combobox" aria-autocomplete="list" aria-controls="matches" aria-expanded="false"><button type="button" id="pin" title="Choose on map" aria-label="Choose a place on the map"><i data-icon="pin"></i></button></div>
+  <div id="matches" role="listbox" aria-label="Matching places" hidden></div>
+  </div>
+  <div class="when">
+   <label class="time-choice"><i data-icon="time"></i><select id="when" aria-label="Journey time"><option value="now">Leave now</option><option value="leave">Leave at</option><option value="arrive">Arrive by</option></select><i data-icon="down"></i></label>
+   <button type="button" id="chooseModes"><i data-icon="train"></i><span>All transport</span><i data-icon="down"></i></button>
+  </div>
+  <label id="whenField" hidden>London date and time<input type="datetime-local" id="date"></label>
+</form>
+<div id="profile">
+ <div class="toggles" role="group" aria-label="Travelling with">
+ <button id="buggy" aria-pressed="true"><i data-icon="buggy"></i>Buggy<i data-icon="check"></i></button>
+ <button id="walking" aria-pressed="false"><i data-icon="walk"></i>Child walking<i data-icon="check"></i></button>
+ </div>
+ <button id="settings"><i data-icon="tune"></i><span id="summary"></span><i data-icon="right"></i></button>
+</div>
+<button class="cta" form="planner" id="go" type="submit">Find routes<i data-icon="arrow"></i></button>
+<div id="status" role="status"></div>
+<section id="start">
+ <div id="resume"></div>
+ <div id="saved"></div>
+ <div class="section-top"><h2>Try a journey</h2><span>London</span></div>
+ <div id="examples" class="list"></div>
+</section>
+<section id="results" hidden>
+ <div class="actions"><button id="back"><i data-icon="back"></i>Edit trip</button><button id="reverse"><i data-icon="swap"></i>Return</button><button id="refresh"><i data-icon="refresh"></i>Refresh</button></div>
+ <div id="meta"></div>
+ <div id="routes"></div>
+ <button class="outline" id="replan"><i data-icon="gps"></i>Replan from my location</button>
+ <div id="other"></div>
+</section>
+<footer>Powered by <a href="https://tfl.gov.uk/info-for/open-data-users/" target="_blank" rel="noopener">TfL Open Data</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a><br>Contains OS data © Crown copyright and database rights 2016<br>Geomni UK Map data © and database rights [2019]</footer>
+</div>
+</main>
+<aside id="mapPanel" aria-label="Journey map">
+ <div id="map" aria-label="Map of London"></div>
+ <button id="hideMap" class="float"><i data-icon="back"></i>Back to planner</button>
+ <div id="mapTitle" class="float"><i data-icon="pin"></i><span>Tap the map to choose a place</span></div>
+ <div id="pick" class="float" hidden><strong id="picked"></strong><div><button id="pickFrom">Start here</button><button id="pickTo">Go here</button><button id="cancelPin" aria-label="Cancel pin"><i data-icon="x"></i></button></div></div>
+</aside>
+</div>
+<dialog id="dialog" aria-labelledby="dialogTitle"><div class="modal-head"><h2 id="dialogTitle"></h2><button id="close" aria-label="Close"><i data-icon="x"></i></button></div><div id="dialogBody"></div></dialog>
+<div id="toast" role="status" hidden></div>
+<noscript>This planner needs JavaScript. <a href="https://tfl.gov.uk/plan-a-journey/">Open TfL Journey Planner</a></noscript>
+</body>
+</html>
