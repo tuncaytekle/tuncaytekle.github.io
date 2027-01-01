@@ -510,4 +510,4 @@ document.addEventListener('visibilitychange',()=>{
  }
 })
 profile();startCards()
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js',{scope:'./'}).catch(()=>toast('Offline mode unavailable in this browser.'))
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js'+new URL(import.meta.url).search,{scope:'./'}).catch(()=>toast('Offline mode unavailable in this browser.'))

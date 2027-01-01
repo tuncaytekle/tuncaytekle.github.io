@@ -11,9 +11,20 @@
 <link rel="icon" href="./icon.svg">
 <link rel="apple-touch-icon" href="./icon-192.png">
 <link rel="stylesheet" href="./vendor/leaflet.css">
-<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./styles.css?release=little-legs-8">
 <script defer src="./vendor/leaflet.js"></script>
-<script type="module" src="./app.js"></script>
+<!-- Keep first visits on the same release even before the offline cache installs. -->
+<script type="importmap">
+{"imports":{
+  "./access.js":"./access.js?release=little-legs-8",
+  "./boards.js":"./boards.js?release=little-legs-8",
+  "./map.js":"./map.js?release=little-legs-8",
+  "./routing.js":"./routing.js?release=little-legs-8",
+  "./tfl.js":"./tfl.js?release=little-legs-8",
+  "./ui.js":"./ui.js?release=little-legs-8"
+}}
+</script>
+<script type="module" src="./app.js?release=little-legs-8"></script>
 </head>
 <body>
 <div id="shell">
