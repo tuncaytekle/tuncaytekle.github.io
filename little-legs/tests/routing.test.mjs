@@ -3,8 +3,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {initNetwork,findPath,checkAccess,streetSteps,geometry} from '../access.js'
-import {defaults,minute,stamp,rank,rideKey} from '../routing.js'
-import {card} from '../ui.js'
+import {defaults,minute,stamp,rank,rideKey,inputDate,dateAt,clock,ukDate} from '../routing.js'
+import {card,calendar} from '../ui.js'
 import {interchanges,nearestTube} from '../tfl.js'
 import {fresh,serves,boardId} from '../boards.js'
 const read=name=>JSON.parse(readFileSync(new URL('../'+name+'.json',import.meta.url)))
@@ -101,6 +101,30 @@ test('London times span midnight and British Summer Time',()=>{
  assert.equal(stamp(minute('2027-07-03T23:56')+10),'2027-07-04T00:06')
  assert.equal(minute('2027-07-03T12:00'),Date.parse('2027-07-03T11:00Z')/60000)
  assert.ok(Number.isNaN(minute('2027-03-28T01:30')))
+})
+test('UK date entry is always day first, including numeric keypad entry',()=>{
+ for(const value of ['06/01/2027','6/1/2027','06012027']){
+   assert.equal(inputDate(value),'2027-01-06')
+   assert.equal(ukDate(inputDate(value)),'06/01/2027')
+ }
+ assert.equal(inputDate('29/02/2028'),'2028-02-29')
+ for(const value of ['29/02/2027','31/04/2027','12/31/2027','12/12/27',''])assert.equal(inputDate(value),'')
+})
+test('London calendar date and 24-hour clock are independent of device timezone',()=>{
+ const t=minute('2027-07-03T23:06:00Z')
+ assert.equal(dateAt(t),'04/07/2027')
+ assert.equal(clock(t),'00:06')
+ assert.equal(clock(minute(inputDate('06/01/2027')+'T17:40')),'17:40')
+ assert.ok(Number.isNaN(minute(inputDate('28/03/2027')+'T01:30')))
+ assert.equal(dateAt(minute('2027-12-31T23:55')+10),'01/01/2028')
+})
+test('Calendar starts on Monday and keeps UK dates across month and year boundaries',()=>{
+ const jan=calendar('2027-01','2027-01-06','2026-12-31')
+ assert.match(jan,/data-month="2026-12"/)
+ assert.match(jan,/aria-label="01\/01\/2027"[^>]*grid-column:5/)
+ assert.match(jan,/aria-label="06\/01\/2027" aria-pressed="true"/)
+ assert.match(jan,/Today · 31\/12\/2026/)
+ assert.match(calendar('2028-02','','2028-02-01'),/29\/02\/2028/)
 })
 
 const cam=n=>'9400ZZLUCTN'+n

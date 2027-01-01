@@ -1,5 +1,5 @@
 import {mode,line,isBus,stopName,stopId} from './access.js'
-import {clock,duration,dist,dir,service,stamp,now} from './routing.js'
+import {clock,duration,dist,dir,service,dateAt,ukDate,now} from './routing.js'
 const icons={
  gps:'M12 2v3m0 14v3M2 12h3m14 0h3M19 12a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
  swap:'M7 20V4m-4 4 4-4 4 4M17 4v16m-4-4 4 4 4-4',
@@ -10,6 +10,7 @@ const icons={
  map:'m2 6 7-3 6 3 7-3v15l-7 3-6-3-7 3zM9 3v15M15 6v15',
  info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v6m0-10v.5',
  time:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+ calendar:'M5 5h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V7q0-2 2-2M7 3v4m10-4v4M3 10h18',
  train:'M8 3h8q4 0 4 4v8q0 3-3 3H7q-3 0-3-3V7q0-4 4-4M4 11h16M12 3v8M8 14.5h.3m7.5 0h.3M8 18l-3 3m11-3 3 3',
  bus:'M7 3h10q3 0 3 3v10q0 3-3 3H7q-3 0-3-3V6q0-3 3-3M4 7h16M4 13h16M7 19v2m10-2v2M8 16h.5M16 16h.5',
  tune:'M3 6h5m4 0h9M3 12h11m4 0h3M3 18h5m4 0h9M12 6a2 2 0 1 1-4 0 2 2 0 1 1 4 0M18 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0M12 18a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
@@ -51,7 +52,25 @@ function description(j){
  return [feature(x),`${note}. ${x.minutes} min to change, ${x.spare} min spare.`]
 }
 const warn=v=>`<div class="warning">${icon('warning')}${esc(v)}</div>`
-const day=(t,ref)=>stamp(t).slice(0,10)===stamp(ref).slice(0,10)?'':stamp(t).slice(8,10)+'/'+stamp(t).slice(5,7)+' '
+// Calendar days are civil dates. Step through them in UTC to avoid DST shifts.
+export function calendar(month,selected,today){
+ const first=new Date(month+'-01T00:00Z')
+ const title=first.toLocaleDateString('en-GB',{timeZone:'UTC',month:'long',year:'numeric'})
+ const offset=(first.getUTCDay()+6)%7
+ const adjacent=delta=>new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+delta,1)).toISOString().slice(0,7)
+ const days=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+1,0)).getUTCDate()
+ const cells=Array.from({length:days},(_,i)=>{
+   const date=month+'-'+String(i+1).padStart(2,'0')
+   return `<button data-date="${date}" aria-label="${ukDate(date)}" aria-pressed="${date===selected}" ${date===today?'aria-current="date"':''} ${date<today?'disabled':''} ${i?'':'style="grid-column:'+(offset+1)+'"'}>${i+1}</button>`
+ })
+ return `<div id="calendarGrid">
+   <div class="row"><button aria-label="Previous month" data-month="${adjacent(-1)}" ${month<=today.slice(0,7)?'disabled':''}>${icon('back')}</button>
+   <strong aria-live="polite">${title}</strong><button aria-label="Next month" data-month="${adjacent(1)}" ${month==='9999-12'?'disabled':''}>${icon('arrow')}</button></div>
+   <div class="days">${['Mo','Tu','We','Th','Fr','Sa','Su'].map(s=>'<span>'+s+'</span>').join('')}${cells.join('')}</div>
+   <button class="today" data-date="${today}">Today · ${ukDate(today)}</button>
+ </div>`
+}
+const day=(t,ref)=>dateAt(t)===dateAt(ref)?'':dateAt(t)+' '
 export function card(j,i,q,fast,opened,stale){
  const [title,sub]=description(j)
  const clockRange=day(j.start,q.at)+clock(j.start)+' – '+day(j.end,j.start)+clock(j.end)

@@ -17,6 +17,18 @@ export function minute(time){
  return stamp(t)===wall?t:stamp(t-60)===wall?t-60:NaN
 }
 export const clock=t=>Number.isFinite(t)?stamp(t).slice(11,16):'—'
+// Keep ISO dates for TfL and use day-first dates at the UI boundary.
+export const ukDate=iso=>iso.replace(/^(\d{4})-(\d{2})-(\d{2})$/,'$3/$2/$1')
+export const dateAt=t=>ukDate(stamp(t).slice(0,10))
+export function inputDate(value){
+ const v=value.trim().replace(/^(\d{2})(\d{2})(\d{4})$/,'$1/$2/$3')
+ const match=/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(v)
+ if(!match)return ''
+ const [,day,month,year]=match
+ const iso=year+'-'+month.padStart(2,'0')+'-'+day.padStart(2,'0')
+ const ms=Date.parse(iso+'T00:00Z')
+ return Number.isFinite(ms)&&new Date(ms).toISOString().slice(0,10)===iso?iso:''
+}
 export const duration=m=>m>=60?Math.floor(m/60)+' h'+(m%60?' '+m%60+' min':''):m+' min'
 export const dist=m=>m>=1000?(m/1000).toFixed(1)+' km':m+' m'
 export const walkMode=l=>['walking','transfer','interchange-secure','interchange-keep-sitting'].includes(mode(l))

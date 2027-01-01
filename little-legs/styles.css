@@ -68,8 +68,23 @@ h1{font-size:clamp(34px,8vw,44px);line-height:1.15;font-weight:740;letter-spacin
 .time-choice .ico:last-child{right:0}
 .when .ico{width:18px}
 .when .ico:last-child,#settings .ico:last-child{width:15px}
-#whenField{display:block;margin-bottom:16px;font-size:13px}
-#whenField input,dialog input[type=number]{display:block;background:var(--paper);padding:9px;border:1px solid var(--line);border-radius:10px;margin-top:5px;font-size:16px;min-height:44px;max-width:100%}
+#whenField{display:grid;grid-template-columns:1.15fr 1fr;gap:10px;margin:0 0 16px;padding:0;border:0;min-inline-size:0;font-size:13px;font-variant-numeric:tabular-nums}
+#whenField>div{min-width:0}
+.date-box,.clock-box select,dialog input[type=number]{display:flex;align-items:center;background:var(--paper);border:1px solid var(--line);border-radius:10px;margin-top:5px;font-size:16px;min-height:44px;max-width:100%}
+dialog input[type=number]{padding:9px}
+#date{width:100%;padding:0 0 0 9px;border:0;background:transparent;border-radius:9px;height:44px;font-size:16px;font-variant-numeric:tabular-nums}
+#calendar{min-width:42px;color:var(--good)}
+.clock-box{display:flex;align-items:center;gap:4px;margin-top:5px;font-size:16px}
+.clock-box select{flex:1;height:46px;margin:0;padding:0 4px;text-align:center;font-variant-numeric:tabular-nums}
+#calendarGrid button{color:var(--good);border-radius:12px;font-variant-numeric:tabular-nums}
+#calendarGrid .row button{width:44px}
+#calendarGrid .today{width:100%;margin-top:10px;background:var(--mint)}
+.days{display:grid;grid-template-columns:repeat(7,1fr);text-align:center}
+.days span{font-size:13px;color:var(--muted);padding:8px 0}
+#calendarGrid button:disabled{cursor:default;opacity:.38}
+#calendarGrid button:enabled:hover{background:var(--mint)}
+#calendarGrid [aria-current]{box-shadow:inset 0 0 0 1px var(--good)}
+#calendarGrid .days [aria-pressed=true]{background:var(--good);color:white}
 .toggles{display:grid;grid-template-columns:1fr 1.24fr;gap:8px}
 .toggles button{border-radius:14px;font-size:15px;border:1px solid var(--line);background:var(--paper);height:49px}
 .toggles button[aria-pressed=true]{background:var(--good);border-color:transparent;color:#fff}
@@ -197,7 +212,6 @@ li{margin:6px 0}
  #content{padding-top:15px}
  header{padding-bottom:22px}
  #intro{margin-top:21px}
- #whenField input{width:100%}
 }
 @media(max-width:380px){
  :root{--pad:12px}

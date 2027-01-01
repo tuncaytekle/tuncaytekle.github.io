@@ -52,7 +52,21 @@
    <label class="time-choice"><i data-icon="time"></i><select id="when" aria-label="Journey time"><option value="now">Leave now</option><option value="leave">Leave at</option><option value="arrive">Arrive by</option></select><i data-icon="down"></i></label>
    <button type="button" id="chooseModes"><i data-icon="train"></i><span>All transport</span><i data-icon="down"></i></button>
   </div>
-  <label id="whenField" hidden>London date and time<input type="datetime-local" id="date"></label>
+  <fieldset id="whenField" hidden disabled>
+   <div>
+    <label for="date">Date (DD/MM/YYYY)</label>
+    <div class="date-box">
+     <input id="date" type="text" inputmode="numeric" placeholder="DD/MM/YYYY" autocomplete="off" maxlength="10" required>
+     <button type="button" id="calendar" aria-label="Choose date from calendar" aria-haspopup="dialog"><i data-icon="calendar"></i></button>
+    </div>
+   </div>
+   <div>
+    <label for="hour">London time (24h)</label>
+    <div class="clock-box">
+     <select id="hour" aria-label="London hour (24h)"></select><span aria-hidden="true">:</span><select id="minute" aria-label="Minutes"></select>
+    </div>
+   </div>
+  </fieldset>
 </form>
 <div id="profile">
  <div class="toggles" role="group" aria-label="Travelling with">

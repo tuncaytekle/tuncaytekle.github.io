@@ -1,8 +1,8 @@
 import {point,initNetwork,stopName} from './access.js'
-import {clock,stamp,now,minute,defaults,rank} from './routing.js'
+import {clock,stamp,now,minute,defaults,rank,ukDate,dateAt,inputDate} from './routing.js'
 import {stopSearch,search,arrivals,postcode} from './tfl.js'
 import {boardId,onLine,fresh} from './boards.js'
-import {esc,icon,card,links} from './ui.js'
+import {esc,icon,card,links,calendar} from './ui.js'
 import {createMap} from './map.js'
 
 const $=id=>document.getElementById(id)
@@ -147,7 +147,8 @@ function startCards(){
  $('examples').innerHTML=list(examples,'example')
  $('saved').innerHTML=saved.length?'<div class="section-top"><h2>Saved trips</h2><button id="manage">Manage</button></div>'+list(saved.map(s=>[s.from,s.to,'star']),'saved'):''
  const last=read('offline')
- $('resume').innerHTML=last?`<div class="section-top"><h2>Offline directions</h2><button id="forget">Remove</button></div><div class="list"><button id="resumeLast">${icon('map')}<span>${esc(last.q.to.name)}<small>Saved ${stamp(Math.floor(last.checked/60000)).replace('T',' · ')} · Offline</small></span></button></div>`:''
+ const savedAt=last&&Math.floor(last.checked/60000)
+ $('resume').innerHTML=last?`<div class="section-top"><h2>Offline directions</h2><button id="forget">Remove</button></div><div class="list"><button id="resumeLast">${icon('map')}<span>${esc(last.q.to.name)}<small>Saved ${dateAt(savedAt)} · ${clock(savedAt)} · Offline</small></span></button></div>`:''
 }
 $('start').onclick=e=>{
  const b=e.target.closest('button');if(!b)return
@@ -156,6 +157,8 @@ $('start').onclick=e=>{
  if(b.id==='resumeLast'){
    const last=read('offline');if(!last)return
    q=last.q;data={list:[last.route],checked:last.checked,excluded:[],pending:[]};offline=true
+   $('when').value=q.when||'now';$('when').onchange()
+   if($('when').value!=='now')setJourneyTime(q.at)
    setPlace('from',q.from);setPlace('to',q.to);selected=0
    showResults();return
  }
@@ -245,7 +248,7 @@ $('about').onclick=()=>{
  <p>Outdoor walks use your chosen pace. We estimate station time from known corridors, escalators, stairs and lifts. A level cross-platform change gets one minute before your buffer. For incomplete or disrupted routes we fall back to TfL’s allowance where available. Lifts, bus space and connections are never guaranteed.</p>
  <p>For normal southbound entry at Camden Town and westbound Piccadilly exit at Holborn, we estimate station time separately from the street walk. These estimates assume no queue. Approximate step counts use the <a href="https://londondrum.com/transport/train-journey.php?from=camden-town&amp;to=holborn" target="_blank" rel="noopener">London Drum station guide</a> and <a href="https://www.openstreetmap.org/way/431299974" target="_blank" rel="noopener">OpenStreetMap</a>. Follow station signs and allow more time at busy periods.</p>
  <p>Use a lift where available. Take care on escalators and check the gap before boarding. Follow local signs and staff advice. <a href="https://tfl.gov.uk/help-with-travel/accessible-and-step-free-travel/getting-around-with-your-buggy" target="_blank" rel="noopener">TfL buggy advice</a></p>
- <h3>Data &amp; coverage</h3><p>Journey times, predictions where available, disruptions and station access come from <a href="https://tfl.gov.uk/plan-a-journey/" target="_blank" rel="noopener">TfL</a>. Scheduled trips use timetable information. Current lift reports cannot predict future outages. Platform and lift paths use TfL’s ${esc(net?.date||'')} station data. Only some platforms have individual identifiers.</p>
+ <h3>Data &amp; coverage</h3><p>Journey times, predictions where available, disruptions and station access come from <a href="https://tfl.gov.uk/plan-a-journey/" target="_blank" rel="noopener">TfL</a>. Scheduled trips use timetable information. Current lift reports cannot predict future outages. Platform and lift paths use TfL’s ${esc(ukDate(net?.date||''))} station data. Only some platforms have individual identifiers.</p>
  <p>Central London <a href="./steps.json">outdoor stairs</a> and London <a href="./venues.json">place suggestions</a>, including schools and nurseries, use extracts from © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> under ODbL, 31 Dec 2026. Place pins may mark the centre of a venue. Mapped steps may be incomplete or beside your path. The <a href="https://stepfreerail.com/stations/CoventGarden.shtml" target="_blank" rel="noopener">Covent Garden lift route</a> includes 19 steps. Counts inside most stations are unknown. This is not a certified step-free planner.</p>
  <p>Coaches, river services and cable car trips may require separate fares or booking. Check operator rules for folding a buggy.</p>
  <h3>Privacy &amp; offline use</h3><p>Search terms and journey points go to TfL. The map requests tiles from OpenStreetMap. Location is requested only when you choose it. Preferences, saved trips and offline directions stay in this browser. Save a route before losing signal and refresh when back online.</p>
@@ -257,10 +260,47 @@ $('about').onclick=()=>{
    location.reload()
  }
 }
+// Native datetime-local controls can force US dates and AM/PM even on en-GB pages.
+for(const [id,size] of [['hour',24],['minute',60]]){
+ for(let i=0;i<size;i++)$(id).add(new Option(String(i).padStart(2,'0')))
+}
+function setJourneyTime(at){
+ $('date').value=dateAt(at)
+ const [h,m]=clock(at).split(':')
+ $('hour').value=h;$('minute').value=m
+}
+function clearDateError(){
+ if($('date').hasAttribute('aria-invalid')){
+   $('date').removeAttribute('aria-invalid')
+   status()
+ }
+}
+$('date').oninput=clearDateError
+$('date').onchange=()=>{
+ const iso=inputDate($('date').value)
+ if(iso)$('date').value=ukDate(iso)
+}
+$('calendar').onclick=()=>{
+ const today=stamp(now()).slice(0,10),selected=inputDate($('date').value)
+ function show(month,direction){
+   dialog('Choose date',calendar(month,selected,today))
+   const grid=$('calendarGrid')
+   grid.onclick=e=>{
+     const b=e.target.closest('button')
+     if(b?.dataset.month)show(b.dataset.month,b.dataset.month>month?'next':'prev')
+     if(b?.dataset.date){clearDateError();$('date').value=ukDate(b.dataset.date);$('dialog').close()}
+   }
+   const selector=direction==='next'?'[data-month]:last-child':direction==='prev'?'[data-month]:first-child':'[aria-pressed=true]'
+   const target=grid.querySelector(selector+':enabled')||grid.querySelector('.days button:enabled')
+   target?.focus()
+ }
+ show((selected>today?selected:today).slice(0,7))
+}
 $('when').onchange=()=>{
+ clearDateError()
  const dated=$('when').value!=='now'
- $('whenField').hidden=!dated;$('date').required=dated
- if(dated&&!$('date').value)$('date').value=stamp(now()+($('when').value==='leave'?15:60))
+ $('whenField').hidden=$('whenField').disabled=!dated
+ if(dated&&!$('date').value)setJourneyTime(now()+($('when').value==='leave'?15:60))
 }
 $('pin').onclick=()=>map.draw(places,null,null,true)
 $('showMap').onclick=()=>map.draw($('results').hidden?places:q,$('results').hidden?null:data?.list[Math.max(selected,0)],null,true)
@@ -323,9 +363,16 @@ async function plan(){
  await ready
  if(signal.aborted)return
  const from=parsePlace('from'),to=parsePlace('to')
- const arrive=$('when').value==='arrive',live=$('when').value==='now',at=live?now():minute($('date').value)
+ const arrive=$('when').value==='arrive',live=$('when').value==='now'
  if(!from||!to){edit();return status('Enter a starting point and destination.',true)}
+ const iso=inputDate($('date').value)
+ if(!live&&!iso){
+   edit();$('date').setAttribute('aria-invalid','true');$('date').focus()
+   return status('Enter a valid date in DD/MM/YYYY format.',true)
+ }
+ const at=live?now():minute(iso+'T'+$('hour').value+':'+$('minute').value)
  if(!Number.isFinite(at)||at<now()-1){edit();return status('Choose a valid London time in the future.',true)}
+ if(!live)setJourneyTime(at)
  if((from.coords&&from.coords.join()===to.coords?.join())||(!from.coords&&from.name===to.name)){edit();return status('Choose two different places.',true)}
  places={from,to};map.draw(places);q={from,to,at,arrive,liveFloor:now()-1,prefs:structuredClone(prefs),via}
  q.when=$('when').value
@@ -384,9 +431,9 @@ function metadata(){
    if(data.live&&!q.lifts)notices.push('Live lift status unavailable.')
    if(prefs.noLifts.length)notices.push('Avoiding lifts at '+prefs.noLifts.join(', ')+'.')
  }
- const date=stamp(q.at).slice(0,10)
+ const date=dateAt(q.at)
  const resolved=[q.from,q.to].filter(p=>p.sub?.startsWith('TfL match')||p===q.to&&p.sub?.includes(' · ')&&!p.id).map(p=>'<div>✓ '+esc(p.sub)+'</div>').join('')
- $('meta').innerHTML=resolved+esc((date===stamp(now()).slice(0,10)?'Today':date)+' · '+(offline?'Saved':data.live?'Boards checked':'Timetables checked')+' '+clock(Math.floor(data.checked/60000))+(data.nearTime&&q.lifts&&!offline?' · Lift reports checked':''))+
+ $('meta').innerHTML=resolved+esc((date===dateAt(now())?'Today':date)+' · '+(offline?'Saved':data.live?'Boards checked':'Timetables checked')+' '+clock(Math.floor(data.checked/60000))+(data.nearTime&&q.lifts&&!offline?' · Lift reports checked':''))+
  notices.map(x=>'<div class="warning">'+esc(x)+'</div>').join('')+(prefs.noLifts.length&&!offline?'<button id="clearLifts">Restore lift options</button>':'')
  if($('clearLifts'))$('clearLifts').onclick=()=>{prefs.noLifts=[];plan()}
 }
@@ -440,7 +487,7 @@ $('routes').onclick=e=>{
      const p=leg.departurePoint
      resetTime();setPlace('from',{name:stopName(p)+(p.stopLetter?' · Stop '+p.stopLetter:''),coords:point(p)})
      if(action==='missed'&&!offline&&q.when!=='now'&&route.seq[k].dep>=now()){
-       $('when').value='leave';$('when').onchange();$('date').value=stamp(route.seq[k].dep+1)
+       $('when').value='leave';$('when').onchange();setJourneyTime(route.seq[k].dep+1)
      }
      plan();break
    }
